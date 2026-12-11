@@ -216,4 +216,11 @@ vblur`; camera `S.cam`: `scale x y ox oy`. Coordinates are always the 1080x1920 
 - Without ffmpeg and PyAV there is no H.264 MP4 with sound: OpenCV gives a silent MP4 + WAV, or the engine writes
   an AVI with sound.
 - Speed: about 0.06–0.3 s per frame per CPU (a 40 s reel = 1200 frames: 1–6 min). Short command limits → `--budget`.
-- Text in titles is Latin script (Anton). Devanagari titles would need a Devanagari font file uploaded.
+- Text in titles is Latin script (Anton) by default; Bangla titles use the bundled `NotoSansBengali` fonts in `assets/fonts/`.
+
+## 8. Bangla & Termux Environment Rules
+
+- **Termux / Linux dependencies:** When cloning this skill to a new Termux/AntiGem environment, ensure `python`, `python-pillow`, `python-numpy`, and `ffmpeg` are installed (`pkg install python python-pillow python-numpy ffmpeg`) for 1080x1920 H.264/AAC rendering and `raqm` complex-script shaping.
+- **Bangla title shaping:** Bangla titles require `NotoSansBengali-Bold.ttf` / `NotoSansBengali-Regular.ttf` (in `assets/fonts/`). `scripts/mm_engine.py` (`draw_text_ls`) is patched to draw non-ASCII strings in one call so Pillow's `raqm` shapes Bangla conjuncts properly.
+- **Audio sync:** Always listen to uploaded voiceovers directly (when audio input is supported) and map every spoken phrase to `scripts/align_voice.py` pause timestamps instead of assuming 1:1 line counts.
+- **1-hour clock scenes:** Use `brass_clock_no_hands.png` inside a `group(x, y, 760, 760*944/903, scale=...)` with `CSVG=(0, 0, 760, 799, 0, 0, 760, 799)` and real `line()` hands (`hourH` 30->60, `minH` 0->360) instead of a pie wedge.

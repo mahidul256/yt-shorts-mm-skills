@@ -17,12 +17,17 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import mm_env  # noqa: E402
 
 SR = 48000
-SFX_NAMES = ("whoosh", "pop", "thud", "click", "tick", "paper", "ding_soft", "riser")
+SFX_NAMES = (
+    "whoosh", "pop", "thud", "click", "tick", "paper", "ding_soft", "riser",
+    "glitch", "shutter", "cash_chime", "error_buzz", "sparkle", "heartbeat", "page_flip", "stamp",
+)
 # the V4 chai cue names -> (new sound, gain)
 ALIASES = {
     "whoosh_soft": ("whoosh", 1.0), "swoosh_light": ("paper", 1.0), "whoosh_riser": ("riser", 0.9),
     "riser_clean": ("riser", 0.8), "boom_low": ("thud", 1.0), "boom_impact": ("thud", 1.35),
     "metal_click": ("click", 1.0), "ding_bell": ("ding_soft", 1.0),
+    "camera": ("shutter", 1.0), "coin": ("cash_chime", 1.0), "buzz": ("error_buzz", 1.0),
+    "magic": ("sparkle", 1.0), "pulse": ("heartbeat", 1.0), "flip": ("page_flip", 1.0),
 }
 
 
@@ -217,8 +222,107 @@ def sfx_riser(seed=18):
     return _norm((0.6 * tone + 0.35 * (hi_part + lo_part)) * env)
 
 
-SYNTH = {"whoosh": sfx_whoosh, "pop": sfx_pop, "thud": sfx_thud, "click": sfx_click, "tick": sfx_tick,
-         "paper": sfx_paper, "ding_soft": sfx_ding_soft, "riser": sfx_riser}
+def sfx_glitch(seed=19):
+    """Short digital glitch: stepped frequency FM + gated high-frequency static bursts."""
+    n = int(0.36 * SR)
+    t = np.arange(n) / SR
+    r = np.random.default_rng(seed)
+    step_n = max(1, n // 12)
+    freqs = np.repeat(r.choice([240, 480, 960, 1440, 2200, 3400], size=14), step_n)[:n]
+    tone = np.sign(np.sin(2 * np.pi * np.cumsum(freqs) / SR)) * 0.35
+    burst = fft_filter(_noise(n, seed + 1), lo=1800, hi=9500) * 0.65
+    gate = np.repeat(r.choice([0.0, 0.3, 1.0, 1.0], size=14), step_n)[:n]
+    return _norm((tone + burst) * gate * _env(n, 0.002, decay=4.5))
+
+
+def sfx_shutter(seed=20):
+    """Two-stage mechanical camera shutter snap."""
+    n = int(0.28 * SR)
+    t = np.arange(n) / SR
+    no = fft_filter(_noise(n, seed), lo=1500, hi=8500)
+    c1 = np.exp(-t * 140) * (0.65 * no + 0.35 * np.sin(2 * np.pi * 2400 * t))
+    t2 = np.maximum(t - 0.065, 0)
+    mask2 = (t >= 0.065).astype(np.float32)
+    c2 = mask2 * np.exp(-t2 * 110) * (0.7 * no + 0.3 * np.sin(2 * np.pi * 1900 * t2))
+    return _norm((c1 + 0.85 * c2) * _env(n, 0.001))
+
+
+def sfx_cash_chime(seed=21):
+    """Bright twin-bell coin / register chime."""
+    n = int(0.95 * SR)
+    t = np.arange(n) / SR
+    b1 = (0.55 * np.sin(2 * np.pi * 2093 * t) + 0.25 * np.sin(2 * np.pi * 4186 * t)) * np.exp(-t * 7.5)
+    t2 = np.maximum(t - 0.085, 0)
+    m2 = (t >= 0.085).astype(np.float32)
+    b2 = m2 * (0.6 * np.sin(2 * np.pi * 2637 * t2) + 0.28 * np.sin(2 * np.pi * 5274 * t2)) * np.exp(-t2 * 4.2)
+    return _norm((b1 + b2) * _env(n, 0.002))
+
+
+def sfx_error_buzz(seed=22):
+    """Tight double warning buzz (150 Hz + 225 Hz)."""
+    n = int(0.46 * SR)
+    t = np.arange(n) / SR
+    raw = np.tanh(2.2 * (0.6 * np.sin(2 * np.pi * 150 * t) + 0.4 * np.sin(2 * np.pi * 225 * t)))
+    raw = fft_filter(raw, lo=90, hi=1800)
+    p1 = np.exp(-t * 16) * (t < 0.16)
+    t2 = np.maximum(t - 0.18, 0)
+    p2 = np.exp(-t2 * 12) * (t >= 0.18)
+    return _norm(raw * (p1 + p2) * _env(n, 0.004))
+
+
+def sfx_sparkle(seed=23):
+    """Ascending shimmering pentatonic bell arpeggio."""
+    n = int(1.15 * SR)
+    t = np.arange(n) / SR
+    notes = (1046.5, 1318.5, 1568.0, 2093.0, 2637.0)
+    out = np.zeros(n, np.float32)
+    for i, freq in enumerate(notes):
+        dt = np.maximum(t - i * 0.065, 0)
+        on = (t >= i * 0.065).astype(np.float32)
+        out += on * np.sin(2 * np.pi * freq * dt) * np.exp(-dt * 4.8) * 0.35
+    shimmer = fft_filter(_noise(n, seed), lo=4500, hi=10000) * _env(n, 0.08, decay=3.2) * 0.18
+    return _norm(out + shimmer)
+
+
+def sfx_heartbeat(seed=24):
+    """Deep double lub-dub sub heartbeat."""
+    n = int(0.85 * SR)
+    t = np.arange(n) / SR
+    lub_f = 34 + 34 * np.exp(-t * 18)
+    lub = np.sin(2 * np.pi * np.cumsum(lub_f) / SR) * np.exp(-t * 9.5)
+    t2 = np.maximum(t - 0.24, 0)
+    m2 = (t >= 0.24).astype(np.float32)
+    dub_f = 30 + 28 * np.exp(-t2 * 22)
+    dub = m2 * np.sin(2 * np.pi * np.cumsum(dub_f) / SR) * np.exp(-t2 * 11.5) * 0.78
+    return _norm(fft_filter((lub + dub) * _env(n, 0.005), hi=240))
+
+
+def sfx_page_flip(seed=25):
+    """Crisp paper page-turn sweep."""
+    n = int(0.52 * SR)
+    t = np.arange(n) / SR
+    no = _noise(n, seed, "pink")
+    sw = fft_filter(no, lo=900, hi=4800) * np.sin(np.pi * np.clip(t / 0.45, 0, 1)) ** 1.4
+    snap = fft_filter(_noise(n, seed + 2), lo=2400, hi=7500) * np.exp(-np.maximum(t - 0.14, 0) * 28) * (t >= 0.14)
+    return _norm(sw * 0.7 + snap * 0.55)
+
+
+def sfx_stamp(seed=26):
+    """Punchy rubber/ink stamp impact."""
+    n = int(0.45 * SR)
+    t = np.arange(n) / SR
+    thump = np.sin(2 * np.pi * np.cumsum(48 + 90 * np.exp(-t * 25)) / SR) * np.exp(-t * 11)
+    slap = fft_filter(_noise(n, seed), lo=400, hi=3200) * np.exp(-t * 36) * 0.85
+    return _norm(fft_filter((thump + slap) * _env(n, 0.002), hi=4000))
+
+
+SYNTH = {
+    "whoosh": sfx_whoosh, "pop": sfx_pop, "thud": sfx_thud, "click": sfx_click,
+    "tick": sfx_tick, "paper": sfx_paper, "ding_soft": sfx_ding_soft, "riser": sfx_riser,
+    "glitch": sfx_glitch, "shutter": sfx_shutter, "cash_chime": sfx_cash_chime,
+    "error_buzz": sfx_error_buzz, "sparkle": sfx_sparkle, "heartbeat": sfx_heartbeat,
+    "page_flip": sfx_page_flip, "stamp": sfx_stamp,
+}
 
 
 def make_all(outdir):
@@ -326,51 +430,163 @@ def duck_gain(voice, sr=SR, thr_db=-30.0, ratio=4.0, attack=0.02, release=0.3, f
     return np.interp(np.arange(len(mono)), np.arange(nb) * hop + hop / 2, lin).astype(np.float32)
 
 
-def procedural_bed(dur, switch, sr=SR, bpm=100, seed=21):
-    """A quiet code-made bed: dark minor drone with a soft pulse until `switch`, then a calm major pad + ticks."""
-    n = int(dur * sr)
+def _chord_pad(t, chords, bar_sec, harmonics=(1.0, 0.35, 0.12)):
+    """Synthesize smooth crossfaded harmonic chords over time array `t`."""
+    out = np.zeros_like(t, dtype=np.float32)
+    n_chords = len(chords)
+    bar_idx = (t / bar_sec).astype(np.int32)
+    local_t = t % bar_sec
+    # Soft per-bar attack/decay envelope to give subtle keyboard feel
+    env = np.clip(local_t / 0.08, 0, 1) * (0.68 + 0.32 * np.exp(-local_t * 0.9))
+    for i in range(n_chords):
+        mask = (bar_idx % n_chords) == i
+        if not mask.any():
+            continue
+        tm = t[mask]
+        val = np.zeros_like(tm, dtype=np.float32)
+        for freq in chords[i]:
+            for h_idx, amp in enumerate(harmonics, start=1):
+                val += amp * np.sin(2 * np.pi * freq * h_idx * tm)
+        out[mask] = val * env[mask] / max(1, len(chords[i]))
+    return out
+
+
+MUSIC_MOODS = ("default", "suspense", "lofi_warm", "tech_pulse", "emotional_piano", "uplift")
+
+
+def procedural_bed(dur, switch, sr=SR, bpm=100, seed=21, mood="default"):
+    """Clean procedural music bed supporting 6 moods and optional `switch` mood lift."""
+    n = int(round(dur * sr))
     t = np.arange(n) / sr
-    beat = 60 / bpm
+    beat = 60.0 / bpm
     sw = switch if switch is not None else dur
-    dark = sum(a * np.sin(2 * np.pi * f * t + p) for f, a, p in ((55, .5, 0), (110, .35, .3), (130.81, .22, 1), (164.81, .18, 2)))
-    dark *= 0.7 + 0.3 * np.sin(2 * np.pi * t / (beat * 8))
-    ph = (t % beat) / beat
-    pulse = np.sin(2 * np.pi * 50 * t) * np.exp(-ph * beat * 9)
-    dark = fft_filter(dark * 0.6 + pulse * 0.5, hi=900)
-    calm = sum(a * np.sin(2 * np.pi * f * t + p) for f, a, p in ((130.81, .35, 0), (164.81, .3, .5), (196.0, .28, 1), (246.94, .22, 1.5), (329.63, .12, 2)))
-    calm *= 0.8 + 0.2 * np.sin(2 * np.pi * t / (beat * 4))
-    ph8 = (t % (beat / 2)) / (beat / 2)
-    hat = fft_filter(_noise(n, seed), lo=6000) * np.exp(-ph8 * beat / 2 * 60) * 0.35
-    calm = fft_filter(calm * 0.6, hi=3000) + hat
-    xf = np.clip((t - (sw - 0.6)) / 1.0, 0, 1)
-    bed = dark * (1 - xf) * 0.12 / 0.6 + calm * xf * 0.10 / 0.6
+    m = (mood or "default").lower().strip()
+    if m == "mystery":
+        m = "suspense"
+    elif m == "lofi":
+        m = "lofi_warm"
+    elif m == "tech":
+        m = "tech_pulse"
+    elif m == "piano":
+        m = "emotional_piano"
+
+    if m == "suspense":
+        drone = sum(a * np.sin(2 * np.pi * f * t + p) for f, a, p in ((49.0, 0.5, 0), (98.0, 0.35, 0.4), (116.54, 0.25, 1.1), (146.83, 0.2, 1.9)))
+        hb_ph = (t % (beat * 2))
+        hb = np.sin(2 * np.pi * 46 * t) * np.exp(-hb_ph * 10) * 0.55
+        shimmer = fft_filter(_noise(n, seed), lo=2200, hi=5500) * (0.04 + 0.04 * np.sin(2 * np.pi * t / 4.0))
+        dark = fft_filter(drone * 0.45 + hb, hi=700) + shimmer
+        calm = _chord_pad(t, ((196.0, 246.94, 293.66, 369.99), (164.81, 196.0, 246.94, 329.63)), beat * 4, (1.0, 0.25))
+        calm = fft_filter(calm, hi=2600)
+        xf = np.clip((t - (sw - 0.6)) / 1.0, 0, 1) if switch is not None else np.zeros_like(t)
+        bed = dark * (1 - xf) * 0.22 + calm * xf * 0.16
+    elif m == "lofi_warm":
+        chords = (
+            (220.0, 261.63, 329.63, 392.0),   # Am7
+            (174.61, 220.0, 261.63, 329.63),  # Fmaj7
+            (130.81, 196.0, 246.94, 329.63),  # Cmaj7
+            (196.0, 246.94, 293.66, 329.63),  # G6
+        )
+        keys = fft_filter(_chord_pad(t, chords, beat * 4, (1.0, 0.28, 0.08)), hi=1900)
+        ph = t % beat
+        kick = np.sin(2 * np.pi * 55 * t) * np.exp(-ph * 18) * 0.22
+        vinyl = fft_filter(_noise(n, seed + 3, "pink"), lo=400, hi=3200) * 0.025
+        bed = (keys * 0.42 + kick + vinyl) * 0.35
+    elif m == "tech_pulse":
+        arp_freqs = (220.0, 261.63, 329.63, 440.0, 329.63, 261.63, 392.0, 329.63)
+        step = beat / 2
+        idx = (t / step).astype(np.int32) % len(arp_freqs)
+        local = t % step
+        f_seq = np.asarray([arp_freqs[i] for i in idx], dtype=np.float32)
+        pluck = np.sin(2 * np.pi * np.cumsum(f_seq) / SR) * np.exp(-local * 14) * 0.35
+        bass = np.sin(2 * np.pi * 110.0 * t) * (0.65 + 0.35 * np.sin(2 * np.pi * t / beat)) * 0.28
+        hat = fft_filter(_noise(n, seed + 5), lo=6500) * np.exp(-(t % (beat / 2)) * 75) * 0.12
+        bed = fft_filter(pluck + bass, hi=3200) * 0.34 + hat * 0.22
+    elif m == "emotional_piano":
+        chords = (
+            (146.83, 220.0, 261.63, 329.63),  # Dm9
+            (174.61, 220.0, 261.63, 349.23),  # F
+            (130.81, 196.0, 261.63, 329.63),  # C
+            (196.0, 246.94, 293.66, 392.0),   # G
+        )
+        piano = fft_filter(_chord_pad(t, chords, beat * 4, (1.0, 0.42, 0.16, 0.05)), hi=3000)
+        pad = fft_filter(_chord_pad(t, chords, beat * 4, (1.0, 0.15)), hi=950)
+        bed = (piano * 0.32 + pad * 0.22) * 0.36
+    elif m == "uplift":
+        chords = (
+            (130.81, 196.0, 261.63, 329.63),  # C
+            (196.0, 246.94, 293.66, 392.0),   # G
+            (220.0, 261.63, 329.63, 440.0),   # Am
+            (174.61, 220.0, 261.63, 349.23),  # F
+        )
+        bright = fft_filter(_chord_pad(t, chords, beat * 2, (1.0, 0.32, 0.14)), hi=3600)
+        shaker = fft_filter(_noise(n, seed + 7), lo=5500) * np.exp(-(t % (beat / 2)) * 45) * 0.14
+        bed = (bright * 0.36 + shaker) * 0.34
+    else:
+        dark = sum(a * np.sin(2 * np.pi * f * t + p) for f, a, p in ((55, .5, 0), (110, .35, .3), (130.81, .22, 1), (164.81, .18, 2)))
+        dark *= 0.7 + 0.3 * np.sin(2 * np.pi * t / (beat * 8))
+        ph = (t % beat) / beat
+        pulse = np.sin(2 * np.pi * 50 * t) * np.exp(-ph * beat * 9)
+        dark = fft_filter(dark * 0.6 + pulse * 0.5, hi=900)
+        calm = sum(a * np.sin(2 * np.pi * f * t + p) for f, a, p in ((130.81, .35, 0), (164.81, .3, .5), (196.0, .28, 1), (246.94, .22, 1.5), (329.63, .12, 2)))
+        calm *= 0.8 + 0.2 * np.sin(2 * np.pi * t / (beat * 4))
+        ph8 = (t % (beat / 2)) / (beat / 2)
+        hat = fft_filter(_noise(n, seed), lo=6000) * np.exp(-ph8 * beat / 2 * 60) * 0.35
+        calm = fft_filter(calm * 0.6, hi=3000) + hat
+        xf = np.clip((t - (sw - 0.6)) / 1.0, 0, 1)
+        bed = dark * (1 - xf) * 0.12 / 0.6 + calm * xf * 0.10 / 0.6
+
     bed *= np.clip(t / 0.5, 0, 1) * np.clip((dur - t) / 1.5, 0, 1)
     return _stereo(bed.astype(np.float32) * 0.5)
+
+
+def make_music_beds(outdir, dur=30.0):
+    """Export standalone 48 kHz stereo WAV loops for all named music moods."""
+    os.makedirs(outdir, exist_ok=True)
+    paths = []
+    for mood in MUSIC_MOODS:
+        if mood == "default":
+            continue
+        p = os.path.join(outdir, f"{mood}.wav")
+        write_wav(p, _norm(procedural_bed(dur, switch=None, mood=mood), peak_db=-12.0))
+        paths.append(p)
+    return paths
+
+
+def _fit_loop(x, n_target):
+    """Tile audio cleanly if shorter than n_target."""
+    if len(x) == 0:
+        return np.zeros((n_target, 2), np.float32)
+    if len(x) >= n_target:
+        return x[:n_target]
+    reps = -(-n_target // len(x))
+    return np.tile(x, (reps, 1))[:n_target]
 
 
 def music_bed(cfg, dur, voice, sr=SR):
     n = int(round(dur * sr))
     sw = cfg.get("switch")
     if cfg.get("procedural") and not (cfg.get("dark") or cfg.get("calm")):
-        bed = procedural_bed(dur, sw)[:n]
+        bed = procedural_bed(dur, sw, mood=cfg.get("mood", "default"))[:n]
     else:
         bed = np.zeros((n, 2), np.float32)
         t = np.arange(n) / sr
         if cfg.get("dark"):
-            d = read_audio(cfg["dark"])
+            d = _fit_loop(read_audio(cfg["dark"]), n)
             end = (sw + 0.4) if sw is not None else dur
             m = min(len(d), int(end * sr), n)
             fo = np.clip(((sw - 1.0 + 1.4) - t[:m]) / 1.4, 0, 1) if sw is not None else np.ones(m)
             bed[:m] += d[:m] * (fo * cfg["dark_vol"])[:, None]
-        if cfg.get("calm") and sw is not None:
+        if cfg.get("calm"):
             c = read_audio(cfg["calm"])
             c = c[int(cfg.get("calm_start", 0) * sr):]
             c = fft_filter(c, hi=5500)
-            s0 = int(sw * sr)
-            m = min(len(c), n - s0)
-            if m > 0:
-                fi = np.clip(np.arange(m) / (0.12 * sr), 0, 1)
-                bed[s0:s0 + m] += c[:m] * (fi * cfg["calm_vol"])[:, None]
+            s0 = int((sw if sw is not None else 0.0) * sr)
+            rem = max(0, n - s0)
+            if rem > 0:
+                c_fit = _fit_loop(c, rem)
+                fi = np.clip(np.arange(rem) / (0.12 * sr), 0, 1)
+                bed[s0:s0 + rem] += c_fit * (fi * cfg["calm_vol"])[:, None]
         bed *= np.clip((dur - t) / 1.5, 0, 1)[:, None]
     if voice is not None and np.abs(voice).max() > 1e-4:
         bed *= duck_gain(voice[:n])[:, None]

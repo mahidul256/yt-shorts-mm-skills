@@ -68,7 +68,7 @@ def asset(p):
     rd = _reel_dir()
     roots = [rd, os.path.join(rd, "assets", "img"), os.path.join(rd, "assets", "audio"), os.getcwd(), ASSETS,
              os.path.join(ASSETS, "library", "props"), os.path.join(ASSETS, "library", "plates"),
-             os.path.join(ASSETS, "sfx"), os.path.join(ASSETS, "textures")]
+             os.path.join(ASSETS, "sfx"), os.path.join(ASSETS, "music"), os.path.join(ASSETS, "textures")]
     for r in roots:
         q = os.path.join(r, p)
         if os.path.exists(q):
@@ -519,7 +519,7 @@ def text_width(text, path, size, ls_em=0.0):
 def draw_text_ls(draw, xy, text, font, fill, ls_px=0.0):
     """Draw text with CSS letter-spacing (kerning kept: each glyph is placed at the advance of its prefix)."""
     x0, y0 = xy
-    if abs(ls_px) < 0.01:
+    if abs(ls_px) < 0.01 or any(ord(c) > 127 for c in text):
         draw.text((x0, y0), text, font=font, fill=fill)
         return
     for i, ch in enumerate(text):
@@ -1882,11 +1882,12 @@ class Reel:
         """A sound effect at time t. name: whoosh pop thud click tick paper ding_soft riser (or a file path)."""
         self.cues.append(dict(name=name, t=t, vol=vol, dur=dur, ms=media_start))
 
-    def music(self, dark=None, calm=None, switch=None, calm_start=0.0, dark_vol=0.12, calm_vol=0.10, procedural=False):
+    def music(self, dark=None, calm=None, switch=None, calm_start=0.0, dark_vol=0.12, calm_vol=0.10,
+              procedural=False, mood="default"):
         """Music bed: dark track until `switch` (the first fix line), calm track after; ducked under the voice.
-        procedural=True makes a quiet code-made bed when the user has no music."""
+        procedural=True makes a quiet code-made bed (`mood`: default, suspense, lofi_warm, tech_pulse, emotional_piano, uplift)."""
         self.music_cfg = dict(dark=dark and asset(dark), calm=calm and asset(calm), switch=switch, calm_start=calm_start,
-                              dark_vol=dark_vol, calm_vol=calm_vol, procedural=procedural)
+                              dark_vol=dark_vol, calm_vol=calm_vol, procedural=procedural, mood=mood)
 
     def run(self, argv=None):
         return run(self, argv)
