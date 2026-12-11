@@ -1,33 +1,34 @@
-# How it works (for you, not for the AI)
+# কীভাবে এটি কাজ করে (ব্যবহারকারীর জন্য গাইড)
 
-You make a Meanwhile-Mayank-style reel from your phone. The AI does all the building and rendering inside the
-chat; you give the topic, your voice and (if asked) a few images, and you approve each step.
+এই স্কিলের মাধ্যমে আপনি ফোন থেকেই Meanwhile Mayank স্টাইলের রিলস ও শর্টস বানাতে পারবেন। কোড লেখা, টাইমলাইন সাজানো, সাউন্ড মিক্সিং ও ভিডিও রেন্ডার—সবকিছু এআই এজেন্ট করে দেবে; আপনি শুধু টপিক, নিজের ভয়েসওভার এবং প্রয়োজন হলে কয়েকটি ছবি দেবেন, আর প্রতিটি ধাপে সম্মতি দেবেন।
 
-## What you need
-- A phone with the Gemini app (or Claude.ai / ChatGPT with code running). Nothing to install.
-- This skill as a zip (GitHub → Code → Download ZIP).
-- Your own voice. Record in a quiet room, phone ~15 cm from your mouth, one line at a time with small pauses.
-  **WAV is safest**; m4a / mp3 work if the AI's first check says so.
+---
 
-## The steps
+## যা যা লাগবে
+- **AntiGem / Termux** অথবা **Gemini App / Claude.ai / ChatGPT** (যেখানে Python চালানো যায়)।
+- এই স্কিলের ফোল্ডার বা `.zip` ফাইল (নতুন পরিবেশে সেটআপ করতে দেখুন [INSTALL_AND_RESTORE.md](INSTALL_AND_RESTORE.md))।
+- **আপনার নিজের ভয়েস রেকর্ডিং:** শান্ত ঘরে, মুখ থেকে প্রায় ১৫ সেমি দূরে ফোন রেখে, প্রতিটি লাইনের মাঝে ছোট্ট বিরতি দিয়ে রেকর্ড করবেন। **WAV ফরম্যাট সবচেয়ে নিরাপদ**; `ffmpeg` বা PyAV থাকলে `m4a` / `mp3`-ও কাজ করে।
 
-| # | You | The AI |
+---
+
+## ধাপে ধাপে কাজের প্রক্রিয়া
+
+| ধাপ | আপনি যা করবেন | এআই এজেন্ট যা করবে |
 |---|---|---|
-| 1 | Upload the zip, say "start: Meanwhile Mayank style reel" | Checks the sandbox (no installs), says READY |
-| 2 | Answer the questions in one message (topic, script or voice, length, images yes/no, music) | Restates the plan, makes the reel folder |
-| 3 | Approve the script, record it, upload the recording | Writes / checks the script (pain first, a clear "fix" line) |
-| 4 | — | Listens to your voice, finds the exact pauses, writes the beat sheet (every 2 s something moves) |
-| 5 | Approve the beat sheet | — |
-| 6 | Make the missing images in a free image tool, save with the exact names, upload them | Reuses the library first, writes one prompt per missing image, cuts the props out |
-| 7 | Look at the stills sheet (one picture with every beat) and say what to change ("at 0:12, …") | Builds the reel, checks titles / pacing / overlaps, sends the sheet (and a small preview video if you want) |
-| 8 | Say "render" | Renders the final 1080x1920 MP4 (voice, SFX, music, −14 LUFS), checks motion, sends it |
-| 9 | Download and post | Saves where it stands in `PROGRESS.md` |
+| ১ | স্কিল চালু করে বলুন: `"start: Meanwhile Mayank style reel"` | সিস্টেম যাচাই (`check_cloud_env.py`) করে `READY` বলবে |
+| ২ | এক মেসেজে শুরুর প্রশ্নগুলোর উত্তর দিন (টপিক, স্ক্রিপ্ট/ভয়েস, দৈর্ঘ্য, ছবি, মিউজিক) | পরিকল্পনা সংক্ষেপে জানিয়ে নতুন রিল ফোল্ডার তৈরি করবে |
+| ৩ | স্ক্রিপ্ট দেখে OK বলুন, তারপর ভয়েস রেকর্ড করে আপলোড করুন | স্ক্রিপ্ট লিখবে বা যাচাই করবে (আগে সমস্যা, পরে পরিষ্কার সমাধান/Fix লাইন) |
+| ৪ | — | আপনার ভয়েস শুনে সঠিক বিরতি (pause) বের করবে ও বিট শিট (`BEAT_SHEET.md`) বানাবে |
+| ৫ | বিট শিট দেখে অনুমোদন দিন | — |
+| ৬ | লাইব্রেরিতে না থাকা ছবিগুলো ফ্রি ইমেজ টুলে বানিয়ে সঠিক নামে আপলোড করুন | আগে লাইব্রেরি ব্যবহার করবে, বাকি ছবির জন্য প্রম্পট দেবে ও ব্যাকগ্রাউন্ড কাটবে |
+| ৭ | স্টিল শিট (`_sheet.jpg`) দেখে কোনো বদল দরকার হলে বলুন (যেমন: `"0:12-এ ..."`) | রিল তৈরি করবে, টাইটেল/ওভারল্যাপ যাচাই করে স্টিল শিট (বা ছোট প্রিভিউ ভিডিও) পাঠাবে |
+| ৮ | সব ঠিক থাকলে বলুন `"render"` | ফাইনাল `1080x1920` MP4 (ভয়েস, SFX, মিউজিক, `-14 LUFS`) রেন্ডার ও মোশন QC করে দেবে |
+| ৯ | ভিডিও ডাউনলোড করে পোস্ট করুন | কাজের অবস্থা `PROGRESS.md`-এ সেভ করে রাখবে |
 
-If the chat stops long commands, the AI renders in pieces: it will say "run again" steps. That's normal.
-To continue another day: upload the reel folder zip and say "continue my MM reel".
+---
 
-## Good to know
-- Music: by default a quiet bed made in code (dark under the problem, calm from the fix). You can upload your own
-  two tracks (one dark, one calm) instead, or have none.
-- Numbers on screen get a source card only with a real source. Tell the AI where your numbers come from.
-- The style is inspired by Meanwhile Mayank; nothing from his videos is used, and the reel is yours.
+## গুরুত্বপূর্ণ তথ্য
+- **লম্বা রেন্ডার:** চ্যাট বা স্যান্ডবক্সে টাইম-লিমিট থাকলে এজেন্ট `--budget` দিয়ে ধাপে ধাপে রেন্ডার করবে; আগের সম্পন্ন অংশগুলো সেভ থাকে।
+- **কাজ আবার শুরু করা:** অন্য কোনো দিন অসমাপ্ত রিল চালাতে চাইলে বলুন `"continue my MM reel"` এবং `PROGRESS.md`-সহ রিল ফোল্ডারটি দিন।
+- **মিউজিক:** ডিফল্টভাবে কোড থেকে তৈরি ব্যাকগ্রাউন্ড মিউজিক বা `assets/music/`-এর ট্র্যাক ব্যবহার হয় (সমস্যার সময় ডার্ক/সাসপেন্স, সমাধানের সময় শান্ত/আপলিফ্ট)। চাইলে নিজের ২টি ট্র্যাকও দিতে পারেন।
+- **তথ্য ও সংখ্যা:** স্ক্রিনে কোনো পরিসংখ্যান বা সংখ্যার কার্ড (`source_card`) বসাতে চাইলে তার আসল সূত্র (source) এজেন্টকে অবশ্যই জানাবেন।
