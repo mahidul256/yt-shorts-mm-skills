@@ -66,9 +66,23 @@ def asset(p):
     if os.path.isabs(p) and os.path.exists(p):
         return p
     rd = _reel_dir()
-    roots = [rd, os.path.join(rd, "assets", "img"), os.path.join(rd, "assets", "audio"), os.getcwd(), ASSETS,
-             os.path.join(ASSETS, "library", "props"), os.path.join(ASSETS, "library", "plates"),
-             os.path.join(ASSETS, "sfx"), os.path.join(ASSETS, "music"), os.path.join(ASSETS, "textures")]
+    roots = [
+        rd,
+        os.path.join(rd, "assets", "img"),
+        os.path.join(rd, "assets", "backgrounds"),
+        os.path.join(rd, "assets", "props"),
+        os.path.join(rd, "assets", "audio"),
+        os.path.join(rd, "assets", "sfx"),
+        os.getcwd(),
+        ASSETS,
+        os.path.join(ASSETS, "library", "props"),
+        os.path.join(ASSETS, "library", "plates"),
+        os.path.join(ASSETS, "props"),
+        os.path.join(ASSETS, "backgrounds"),
+        os.path.join(ASSETS, "sfx"),
+        os.path.join(ASSETS, "music"),
+        os.path.join(ASSETS, "textures"),
+    ]
     for r in roots:
         q = os.path.join(r, p)
         if os.path.exists(q):
@@ -501,6 +515,28 @@ def cover(im, W, H):
     return im.crop((l, t, l + W, t + H))
 
 
+def seamless_tile(im, W, H, S=1.0):
+    """Expand an image onto a larger continuous (W x H) canvas using mirror-tiling (zero seams, native sharpness)."""
+    tw = max(1, int(round(max(im.width, W0) * S))) if im.width <= W0 * 1.2 else max(1, int(round(im.width * S)))
+    th = max(1, int(round(tw * im.height / im.width)))
+    if tw >= W and th >= H:
+        return cover(im, W, H)
+    tile0 = im.resize((tw, th), Image.LANCZOS)
+    tile_x = tile0.transpose(Image.FLIP_LEFT_RIGHT)
+    tile_y = tile0.transpose(Image.FLIP_TOP_BOTTOM)
+    tile_xy = tile_x.transpose(Image.FLIP_TOP_BOTTOM)
+    block = Image.new("RGB", (tw * 2, th * 2))
+    block.paste(tile0, (0, 0))
+    block.paste(tile_x, (tw, 0))
+    block.paste(tile_y, (0, th))
+    block.paste(tile_xy, (tw, th))
+    out = Image.new("RGB", (W, H))
+    for yy in range(0, H, th * 2):
+        for xx in range(0, W, tw * 2):
+            out.paste(block, (xx, yy))
+    return out
+
+
 _FONTS = {}
 
 
@@ -511,15 +547,61 @@ def get_font(path, size):
     return _FONTS[k]
 
 
+def _has_non_ascii(text):
+    return any(ord(c) > 127 for c in text)
+
+
+def font_supports_text(path, text):
+    """True if every non-space character in `text` exists in the font (prevents missing-glyph boxes)."""
+    if not text:
+        return True
+    f = get_font(path, 48)
+    for ch in set(text):
+        if ch.isspace():
+            continue
+        if f.getmask(ch).getbbox() is None:
+            return False
+    return True
+
+
+def _pick_font(preferred_path, text, bold=True):
+    """Use `preferred_path` when it supports all chars in `text`, else fall back cleanly."""
+    if font_supports_text(preferred_path, text):
+        return preferred_path
+    has_bn = any(0x0980 <= ord(c) <= 0x09FF for c in text)
+    if has_bn:
+        cand = mm_env.font("NotoSansBengali-Bold.ttf" if bold else "NotoSansBengali-Regular.ttf")
+        if os.path.exists(cand) and font_supports_text(cand, text):
+            return cand
+    else:
+        cand = mm_env.font("Anton-Regular.ttf" if bold else "NotoSerif-Regular.ttf")
+        if os.path.exists(cand) and font_supports_text(cand, text):
+            return cand
+    return preferred_path
+
+
+def use_bangla_fonts(title="Goutomi-Unicode.ttf", body="Kalpana-Unicode.ttf", bold=None):
+    """Switch global engine fonts to bundled Bangla fonts (Goutomi/Kalpana or NotoSansBengali)."""
+    global FONT_TITLE, FONT_SERIF, FONT_SERIF_BOLD
+    FONT_TITLE = mm_env.font(title) if not os.path.isabs(title) else title
+    FONT_SERIF = mm_env.font(body) if not os.path.isabs(body) else body
+    b = bold or title
+    FONT_SERIF_BOLD = mm_env.font(b) if not os.path.isabs(b) else b
+    return FONT_TITLE, FONT_SERIF, FONT_SERIF_BOLD
+
+
 def text_width(text, path, size, ls_em=0.0):
     f = get_font(path, size)
+    # Non-ASCII scripts (Bangla) are drawn in one call with ls=0 so raqm conjunct shaping stays intact
+    if _has_non_ascii(text):
+        return f.getlength(text)
     return f.getlength(text) + ls_em * size * max(len(text) - 1, 0)
 
 
 def draw_text_ls(draw, xy, text, font, fill, ls_px=0.0):
-    """Draw text with CSS letter-spacing (kerning kept: each glyph is placed at the advance of its prefix)."""
+    """Draw text with CSS letter-spacing (kerning kept; non-ASCII/Bangla drawn in one call for raqm)."""
     x0, y0 = xy
-    if abs(ls_px) < 0.01 or any(ord(c) > 127 for c in text):
+    if abs(ls_px) < 0.01 or _has_non_ascii(text):
         draw.text((x0, y0), text, font=font, fill=fill)
         return
     for i, ch in enumerate(text):
@@ -648,11 +730,14 @@ class Node(Animatable):
     CONTENT = ("blur", "gray", "bright")
     content_rot = False
 
-    def __init__(self, left=0.0, top=0.0, w=0.0, h=0.0, shadow=None, filters=None, origin=None, **base):
+    def __init__(self, left=0.0, top=0.0, w=0.0, h=0.0, shadow=None, filters=None, origin=None,
+                 allow_overlap=False, allow_clip=False, **base):
         super().__init__(**base)
         self.left, self.top, self.w, self.h = float(left), float(top), float(w), float(h)
         self.shadow = SHADOWS[shadow] if isinstance(shadow, (str, type(None))) else shadow
         self.filters = filters or []            # extra SVG-style filters: ('shadow',dx,dy,std,col,a) ('glow',std) ('blur',std)
+        self.allow_overlap = bool(allow_overlap)
+        self.allow_clip = bool(allow_clip)
         if origin is not None:
             self.base["ox"], self.base["oy"] = origin
         self._cache = {}
@@ -817,6 +902,7 @@ class Container:
 
     def bg(self, path, **kw):
         """Full-frame background image (object-fit: cover), e.g. a background that swaps."""
+        kw.setdefault("allow_overlap", True)
         return self.add(ImageNode(path, 0, 0, getattr(self, "W", W0), getattr(self, "H", H0), shadow=None, fit="cover", **kw))
 
     def group(self, left=0, top=0, w=W0, h=H0, shadow=None, **kw):
@@ -885,7 +971,8 @@ class ContactShadow(Node):
     def __init__(self, prop, alpha=0.38, spread=0.82, squash=0.16, lift=0.9):
         w = prop.w * spread
         h = max(8.0, prop.w * squash)
-        super().__init__(prop.left + (prop.w - w) / 2, prop.top + prop.h * lift - h / 2, w, h, shadow=None)
+        super().__init__(prop.left + (prop.w - w) / 2, prop.top + prop.h * lift - h / 2, w, h, shadow=None,
+                         allow_overlap=True)
         self.prop, self.alpha = prop, alpha
         self.link = self._follow
 
@@ -1021,6 +1108,7 @@ class Blob(Node):
 
     def __init__(self, left, top, w, h, stops, **kw):
         kw.setdefault("shadow", None)
+        kw.setdefault("allow_overlap", True)
         super().__init__(left, top, w, h, **kw)
         self.stops = stops
 
@@ -1033,6 +1121,7 @@ class Bubble(Node):
 
     def __init__(self, left, top, size, **kw):
         kw.setdefault("shadow", None)
+        kw.setdefault("allow_overlap", True)
         super().__init__(left, top, size, size, **kw)
 
     def render(self, v, t, S):
@@ -1058,7 +1147,7 @@ class Ruled(Node):
     """.ruled: faint notebook lines every 41 px (40 px gap + 1 px line)."""
 
     def __init__(self, w=W0, h=H0):
-        super().__init__(0, 0, w, h, shadow=None)
+        super().__init__(0, 0, w, h, shadow=None, allow_overlap=True)
 
     def render(self, v, t, S):
         W, H = int(self.w * S), int(self.h * S)
@@ -1075,6 +1164,7 @@ class Dashed(Node):
     def __init__(self, left, top, height, width=6, color="rgba(60,35,5,.55)", **kw):
         kw.setdefault("shadow", None)
         kw.setdefault("origin", (width / 2, 0))
+        kw.setdefault("allow_overlap", True)
         super().__init__(left, top, width, height, **kw)
         self.color = color
 
@@ -1092,28 +1182,35 @@ class Dashed(Node):
 
 
 class Label(Node):
-    """Plain text in Anton (or another font)."""
+    """Plain text in Anton (or another font, with automatic Bangla fallback & optional contrast shadow)."""
 
     def __init__(self, text, left, top, size=60, color="#FCEEDA", font=None, ls=0.0, shadow=None, **kw):
-        self.text, self.size, self.color, self.font, self.ls = text, size, color, font or FONT_TITLE, ls
+        if shadow is None and kw.pop("contrast", False):
+            shadow = [(0, 3, 5, "#000", 0.65)]
+        chosen_font = _pick_font(font or FONT_TITLE, text, bold=True)
+        self.text, self.size, self.color, self.font, self.ls = text, size, color, chosen_font, ls
         w = text_width(text, self.font, size, ls)
-        super().__init__(left, top, w, size * 1.2, shadow=shadow, **kw)
+        super().__init__(left, top, w, size * 1.32, shadow=shadow, **kw)
 
     def render(self, v, t, S):
         f = get_font(self.font, self.size * S)
-        im = Image.new("RGBA", (int(self.w * S) + 4, int(self.h * S) + 4), (0, 0, 0, 0))
+        pad_y = int(round(self.size * 0.12 * S))
+        im = Image.new("RGBA", (max(2, int(math.ceil(self.w * S)) + 8), max(2, int(math.ceil(self.h * S)) + pad_y)), (0, 0, 0, 0))
         r, g, b, a = parse_color(self.color)
-        draw_text_ls(ImageDraw.Draw(im), (0, 0), self.text, f, (r, g, b, int(255 * a)), self.ls * self.size * S)
-        return im, (0, 0)
+        draw_text_ls(ImageDraw.Draw(im), (0, pad_y // 2), self.text, f, (r, g, b, int(255 * a)), self.ls * self.size * S)
+        return im, (0, pad_y // 2)
 
 
 class Pill(Node):
-    """#pillN: rounded lime label (Anton 46 px) with a soft shadow."""
+    """#pillN: rounded pill label with crisp contrast and accurate Bangla centering."""
 
     def __init__(self, text, left, top, width=230, size=46, stops=None, color="#1d2a05", **kw):
-        kw.setdefault("shadow", [(0, 12, 12, "#000", .35)])
-        h = size * 1.2 + 28
-        super().__init__(left, top, width, h, **kw)
+        kw.setdefault("shadow", [(0, 12, 12, "#000", .38)])
+        self.font = _pick_font(kw.pop("font", FONT_TITLE), text, bold=True)
+        tw = text_width(text, self.font, size, 0.03)
+        w = max(width, tw + 48)
+        h = size * 1.28 + 28
+        super().__init__(left, top, w, h, **kw)
         self.text, self.size, self.color = text, size, color
         self.stops = stops or [(0, "#E6FF9E"), (1, "#9BE830")]
 
@@ -1121,12 +1218,19 @@ class Pill(Node):
         W, H = int(round(self.w * S)), int(round(self.h * S))
         im = lin_gradient((W, H), self.stops, 180)
         im.putalpha(rounded_mask((W, H), int(40 * S)))
-        f = get_font(FONT_TITLE, self.size * S)
-        ls = .03 * self.size * S
-        tw = f.getlength(self.text) + ls * (len(self.text) - 1)
+        f = get_font(self.font, self.size * S)
+        non_ascii = _has_non_ascii(self.text)
+        ls = 0.0 if non_ascii else 0.03 * self.size * S
+        tw = f.getlength(self.text) if non_ascii else f.getlength(self.text) + ls * max(len(self.text) - 1, 0)
         asc, desc = f.getmetrics()
         r, g, b, a = parse_color(self.color)
-        draw_text_ls(ImageDraw.Draw(im), ((W - tw) / 2, (H - (asc + desc)) / 2), self.text, f, (r, g, b, 255), ls)
+        tx = (W - tw) / 2
+        ty = (H - (asc + desc)) / 2
+        d = ImageDraw.Draw(im)
+        # Subtle dark contrast backing if text is light (e.g. white on pink/red pill)
+        if (0.2126 * r + 0.7152 * g + 0.0722 * b) > 170:
+            draw_text_ls(d, (tx, ty + max(1, 2 * S)), self.text, f, (0, 0, 0, 120), ls)
+        draw_text_ls(d, (tx, ty), self.text, f, (r, g, b, 255), ls)
         return im, (0, 0)
 
 
@@ -1206,7 +1310,9 @@ class Counter(Node):
     def __init__(self, left, top, tiles="##", unit="%", **kw):
         self.tiles, self.unit = tiles, unit
         self.nroll = tiles.count("#")
-        uw = text_width(unit, FONT_TITLE, 100) + 6 if unit else 0
+        self.digit_font = _pick_font(FONT_TITLE, "0123456789" + tiles.replace("#", ""), bold=True)
+        self.unit_font = _pick_font(FONT_TITLE, unit, bold=True) if unit else FONT_TITLE
+        uw = text_width(unit, self.unit_font, 100) + 6 if unit else 0
         w = 3 + 22 + len(tiles) * 86 + (len(tiles) - 1) * 10 + (10 + uw if unit else 0) + 22 + 3
         h = 3 + 16 + 120 + 16 + 3
         kw.setdefault("shadow", [(0, 18, 15, "#000", .45)])
@@ -1235,7 +1341,7 @@ class Counter(Node):
                width=max(1, int(2 * S * k)))
         im = im.reduce(k)
         if self.unit:
-            f = get_font(FONT_TITLE, 100 * S)
+            f = get_font(self.unit_font, 100 * S)
             x = (3 + 22 + len(self.tiles) * 96 + 6) * S
             asc, desc = f.getmetrics()
             ImageDraw.Draw(im).text((x, (self.h * S - (asc + desc)) / 2 + 2 * S), self.unit, font=f, fill=(0xC8, 0x20, 0x2F, 255))
@@ -1253,7 +1359,8 @@ class Counter(Node):
         if k in self._strip:
             return self._strip[k]
         tw, row = int(round(86 * S)), 120 * S
-        f = get_font(FONT_TITLE, 96 * S)
+        font_path = self.digit_font if text is None else _pick_font(self.digit_font, text, bold=True)
+        f = get_font(font_path, 96 * S)
         asc, desc = f.getmetrics()
         chars = [str(i % 10) for i in range(20)] if text is None else [text]
         im = Image.new("RGBA", (tw, int(round(row * len(chars)))), (0, 0, 0, 0))
@@ -1312,11 +1419,14 @@ class Card(Node):
 
     def __init__(self, left, top, src, headline, by, width=620, pin_x=290, **kw):
         self.src_t, self.hl, self.by, self.pin_x = src.upper(), headline, by, pin_x
-        fs = get_font(FONT_SERIF_BOLD, 38)
-        fb = get_font(FONT_SERIF, 28)
+        self.src_font = _pick_font(FONT_SERIF_BOLD, self.src_t, bold=True)
+        self.hl_font = _pick_font(FONT_SERIF_BOLD, headline, bold=True)
+        self.by_font = _pick_font(FONT_SERIF, by, bold=False)
+        fs = get_font(self.hl_font, 38)
+        fb = get_font(self.by_font, 28)
         self.hl_lines = _wrap(headline, fs, width - 68)
         self.by_lines = _wrap(by, fb, width - 68)
-        h = 30 + 28 * 1.25 + 10 + len(self.hl_lines) * 38 * 1.15 + 12 + len(self.by_lines) * 28 * 1.25 + 28
+        h = 30 + 28 * 1.3 + 12 + len(self.hl_lines) * 38 * 1.25 + 14 + len(self.by_lines) * 28 * 1.3 + 30
         kw.setdefault("shadow", [(0, 24, 20, "#000", .5)])
         super().__init__(left, top, width, h, **kw)
         self._body = {}
@@ -1330,16 +1440,16 @@ class Card(Node):
         d = ImageDraw.Draw(im)
         x = 34 * S
         y = 30 * S
-        f1 = get_font(FONT_SERIF_BOLD, 28 * S)
+        f1 = get_font(self.src_font, 28 * S)
         draw_text_ls(d, (x, y), self.src_t, f1, (0x8a, 0x2b, 0x1e, 255), .08 * 28 * S)
-        y += 28 * 1.25 * S + 10 * S
-        f2 = get_font(FONT_SERIF_BOLD, 38 * S)
+        y += 28 * 1.3 * S + 12 * S
+        f2 = get_font(self.hl_font, 38 * S)
         for ln in self.hl_lines:
-            d.text((x, y), ln, font=f2, fill=(0x2a, 0x1d, 0x12, 255)); y += 38 * 1.15 * S
-        y += 12 * S
-        f3 = get_font(FONT_SERIF, 28 * S)
+            d.text((x, y), ln, font=f2, fill=(0x2a, 0x1d, 0x12, 255)); y += 38 * 1.25 * S
+        y += 14 * S
+        f3 = get_font(self.by_font, 28 * S)
         for ln in self.by_lines:
-            d.text((x, y), ln, font=f3, fill=(0x6b, 0x5a, 0x48, 255)); y += 28 * 1.25 * S
+            d.text((x, y), ln, font=f3, fill=(0x5a, 0x49, 0x38, 255)); y += 28 * 1.3 * S
         self._body[S] = im
         return im
 
@@ -1370,9 +1480,9 @@ class Scene(Animatable, Container):
     """One set: a plate (background) + layers, inside a camera. Hidden until show()."""
     BASE = dict(opacity=0.0, x=0.0, y=0.0, blur=0.0, mblur=0.0, vblur=0.0)
 
-    def __init__(self, reel, plate=None, size=None, ruled=False, name=None):
+    def __init__(self, reel, plate=None, size=None, ruled=False, name=None, seamless=True):
         super().__init__()
-        self.reel, self.name = reel, name
+        self.reel, self.name, self.seamless = reel, name, seamless
         self.nodes = []
         self.plate_path = asset(plate) if plate else None
         if size is None and self.plate_path:
@@ -1384,7 +1494,9 @@ class Scene(Animatable, Container):
                 size = (round(im.width * H0 / im.height), H0) if over and im.height < H0 else (im.size if over else (W0, H0))
         self.W, self.H = size or (W0, H0)
         self.cam = Cam(ox=self.W / 2 if self.W != W0 else 540.0, oy=self.H / 2 if self.H != H0 else 960.0)
+        self.drift_cam = Cam()
         self.shk = Cam()
+        self._cam_pos = (self.W / 2.0, min(self.H / 2.0, 1240.0) if self.H > H0 else 1240.0, 1.0)
         self._plate = {}
         if ruled:
             self.ruled()
@@ -1393,10 +1505,37 @@ class Scene(Animatable, Container):
         if S not in self._plate:
             W, H = int(round(self.W * S)), int(round(self.H * S))
             if self.plate_path:
-                self._plate[S] = cover(Image.open(self.plate_path).convert("RGB"), W, H)
+                src = Image.open(self.plate_path).convert("RGB")
+                if self.seamless and (self.W > W0 or self.H > H0) and (src.width < self.W or src.height < self.H):
+                    self._plate[S] = seamless_tile(src, W, H, S)
+                else:
+                    self._plate[S] = cover(src, W, H)
             else:
                 self._plate[S] = Image.new("RGB", (W, H), BG)
         return self._plate[S]
+
+    def camera_transform(self, t):
+        """Return (s, bx, by) mapping canvas coords -> 1080x1920 design frame coords at time t."""
+        c = self.cam
+        s = c.val("scale", t)
+        ox, oy = c.val("ox", t), c.val("oy", t)
+        shk_x, shk_y = self.shk.val("x", t), self.shk.val("y", t)
+        sx_sc, sy_sc = self.val("x", t), self.val("y", t)
+        bx = s * shk_x + ox * (1 - s) + c.val("x", t) + sx_sc
+        by = s * shk_y + oy * (1 - s) + c.val("y", t) + sy_sc
+        ds = max(1.0, self.drift_cam.val("scale", t))
+        dx, dy = self.drift_cam.val("x", t), self.drift_cam.val("y", t)
+        if abs(ds - 1.0) > 1e-5 or abs(dx) > 1e-3 or abs(dy) > 1e-3:
+            s_tot = s * ds
+            bx = (W0 / 2.0) * (1.0 - ds) + ds * bx + dx
+            by = (H0 / 2.0) * (1.0 - ds) + ds * by + dy
+            s = s_tot
+            if abs(shk_x) < 0.01 and abs(shk_y) < 0.01 and abs(sx_sc) < 0.01 and abs(sy_sc) < 0.01:
+                if self.W * s >= W0:
+                    bx = min(0.0, max(W0 - self.W * s, bx))
+                if self.H * s >= H0:
+                    by = min(0.0, max(H0 - self.H * s, by))
+        return s, bx, by
 
     def render_into(self, frame, t, S):
         op = self.val("opacity", t)
@@ -1405,11 +1544,7 @@ class Scene(Animatable, Container):
         canvas = self.plate_img(S).copy()
         for n in self.nodes:
             n.draw_on(canvas, t, S)
-        c = self.cam
-        s = c.val("scale", t)
-        ox, oy = c.val("ox", t), c.val("oy", t)
-        bx = s * self.shk.val("x", t) + ox * (1 - s) + c.val("x", t) + self.val("x", t)
-        by = s * self.shk.val("y", t) + oy * (1 - s) + c.val("y", t) + self.val("y", t)
+        s, bx, by = self.camera_transform(t)
         FW, FH = frame.size
         bxp, byp = bx * S, by * S
         if abs(s - 1) < 1e-5:
@@ -1474,11 +1609,13 @@ TITLE_MAX_W = 862            # about 80% of the frame (calibrated on the approve
 
 def fit_title(l1, l2, size2=None):
     """-> (l2_size, ok1, ok2, w1, w2). Line 2 shrinks in 2 px steps down to 110 px; Line 1 never shrinks."""
-    w1 = text_width(l1, FONT_TITLE, L1_SIZE, L1_LS)
+    f1 = _pick_font(FONT_TITLE, l1, bold=True)
+    f2 = _pick_font(FONT_TITLE, l2, bold=True)
+    w1 = text_width(l1, f1, L1_SIZE, L1_LS)
     s = size2 or L2_SIZE
-    while size2 is None and s > L2_MIN and text_width(l2, FONT_TITLE, s, L2_LS) > TITLE_MAX_W:
+    while size2 is None and s > L2_MIN and text_width(l2, f2, s, L2_LS) > TITLE_MAX_W:
         s -= 2
-    w2 = text_width(l2, FONT_TITLE, s, L2_LS)
+    w2 = text_width(l2, f2, s, L2_LS)
     return s, w1 <= TITLE_MAX_W, w2 <= TITLE_MAX_W, w1, w2
 
 
@@ -1491,14 +1628,16 @@ def _css_baseline(top, size, lh, path=FONT_TITLE):
 
 class Title(Animatable):
     """Two-line title, top-left: Line 1 92 px warm cream, Line 2 140 px gradient + same-hue glow, rising
-    out of a mask (blurred -> sharp) on the stressed word."""
+    out of a mask (blurred -> sharp) on the stressed word. Bangla ascenders/descenders and contrast protected."""
     BASE = dict(opacity=0.0, l1o=1.0, l1y=0.0, l2yp=0.0, l2o=1.0, l2b=0.0)
 
-    def __init__(self, l1, l2, color="gold", size2=None):
+    def __init__(self, l1, l2, color="gold", size2=None, backdrop=False):
         super().__init__()
         if color not in TITLE_COLORS:
             raise ValueError(f"title colour must be one of {list(TITLE_COLORS)}")
-        self.l1, self.l2, self.color = l1, l2, color
+        self.l1, self.l2, self.color, self.backdrop = l1, l2, color, backdrop
+        self.font1 = _pick_font(FONT_TITLE, l1, bold=True)
+        self.font2 = _pick_font(FONT_TITLE, l2, bold=True)
         self.size2, ok1, ok2, w1, w2 = fit_title(l1, l2, size2)
         self.fit_ok = ok1 and ok2
         if not ok1:
@@ -1510,41 +1649,68 @@ class Title(Animatable):
     def _parts(self, S):
         if S in self._c:
             return self._c[S]
-        Y0 = 150                                  # local strip covers y 150 .. 680 (design)
-        Wd, Hd = W0, 530
+        Y0 = 150                                  # local strip covers y 150 .. 710 (design)
+        Wd, Hd = W0, 560
         Wp, Hp = int(Wd * S), int(Hd * S)
-        # ---- Line 1 with its text-shadows (glow + dark), drawn bottom-up like CSS
-        f1 = get_font(FONT_TITLE, L1_SIZE * S)
+        is_non_ascii = _has_non_ascii(self.l1) or _has_non_ascii(self.l2)
+        # ---- Line 1 with contrast shadow + warm glow
+        f1 = get_font(self.font1, L1_SIZE * S)
         asc1 = f1.getmetrics()[0]
-        base1 = _css_baseline(TITLE_TOP, L1_SIZE, .95)
+        base1 = _css_baseline(TITLE_TOP, L1_SIZE, .95, self.font1)
         m1 = Image.new("L", (Wp, Hp), 0)
         draw_text_ls(ImageDraw.Draw(m1), (TITLE_X * S, (base1 - Y0) * S - asc1), self.l1, f1, 255, L1_LS * L1_SIZE * S)
+        bb1 = m1.getbbox() or (0, 0, 1, int(90 * S))
         l1 = Image.new("RGBA", (Wp, Hp), (0, 0, 0, 0))
-        for dx, dy, std, col, a in [(0, 2, 3, (0, 0, 0), .45), (0, 0, 9, (255, 214, 160), .55)]:
+        for dx, dy, std, col, a in [(0, 3, 5, (0, 0, 0), .68), (0, 1, 2, (0, 0, 0), .45), (0, 0, 9, (255, 214, 160), .48)]:
             sh = Image.new("L", (Wp, Hp), 0); sh.paste(m1, (int(dx * S), int(dy * S)))
             sh = gblur(sh, std * S).point(lambda v, a=a: int(v * a + .5))
             lay = Image.new("RGBA", (Wp, Hp), col + (0,)); lay.putalpha(sh)
             l1 = Image.alpha_composite(l1, lay)
         txt = Image.new("RGBA", (Wp, Hp), (0xFC, 0xEE, 0xDA, 0)); txt.putalpha(m1)
         l1 = Image.alpha_composite(l1, txt)
-        # ---- Line 2 glyphs filled with the vertical gradient (over the .l2 line box)
+        # ---- Line 2 glyphs filled with vertical gradient; protect Bangla top/bottom matras from mask clipping
         s2 = self.size2
         mask_top = TITLE_TOP + .95 * L1_SIZE
-        l2_top = mask_top + 4
-        lh2 = .98 * s2
-        mask_bot = l2_top + lh2 + 10
-        f2 = get_font(FONT_TITLE, s2 * S)
+        l2_top = mask_top + (10 if is_non_ascii else 4)
+        if is_non_ascii:
+            min_top = Y0 + bb1[3] / S + 6
+            if l2_top < min_top:
+                l2_top = min_top
+        lh2 = max(.98 * s2, 1.16 * s2 if is_non_ascii else .98 * s2)
+        mask_bot = l2_top + lh2 + 14
+        f2 = get_font(self.font2, s2 * S)
         asc2 = f2.getmetrics()[0]
-        base2 = _css_baseline(l2_top, s2, .98)
+        base2 = _css_baseline(l2_top, s2, .98, self.font2)
         m2 = Image.new("L", (Wp, Hp), 0)
         draw_text_ls(ImageDraw.Draw(m2), (TITLE_X * S, (base2 - Y0) * S - asc2), self.l2, f2, 255, L2_LS * s2 * S)
-        c_top, c_bot, glow, ga = TITLE_COLORS[self.color]
-        gh = int(round(lh2 * S))
-        grad = lin_gradient((Wp, gh), [(0, c_top), (.12, c_top), (.88, c_bot), (1, c_bot)], 180)
-        g2 = Image.new("RGBA", (Wp, Hp), (0, 0, 0, 0)); g2.paste(grad, (0, int(round((l2_top - Y0) * S))))
-        g2.putalpha(m2)
         bb = m2.getbbox() or (0, 0, 1, 1)
-        res = dict(Y0=Y0, l1=l1, g2=g2, bb=bb, mask=(int((mask_top - Y0) * S), int((mask_bot - Y0) * S)),
+        grad_top_px = min(int(round((l2_top - Y0) * S)), bb[1])
+        grad_bot_px = max(grad_top_px + int(round(lh2 * S)), bb[3] + 2)
+        c_top, c_bot, glow, ga = TITLE_COLORS[self.color]
+        gh = max(4, grad_bot_px - grad_top_px)
+        grad = lin_gradient((Wp, gh), [(0, c_top), (.12, c_top), (.88, c_bot), (1, c_bot)], 180)
+        g2 = Image.new("RGBA", (Wp, Hp), (0, 0, 0, 0))
+        paste_rgba(g2, grad, 0, grad_top_px)
+        g2.putalpha(m2)
+        mt = max(0, min(int((mask_top - Y0) * S), bb[1] - int(6 * S))) if is_non_ascii else int((mask_top - Y0) * S)
+        if is_non_ascii:
+            mt = max(mt, bb1[3] + int(2 * S)) if bb[1] > bb1[3] + int(2 * S) else mt
+        mb = min(Hp, max(int((mask_bot - Y0) * S), bb[3] + int(10 * S)))
+        scrim = None
+        if self.backdrop:
+            sc_y0 = max(0, min(bb1[1], bb[1]) - int(36 * S))
+            sc_y1 = min(Hp, max(bb1[3], bb[3]) + int(42 * S))
+            sh_h = max(4, sc_y1 - sc_y0)
+            scrim = Image.new("RGBA", (Wp, Hp), (0, 0, 0, 0))
+            sc_band = radial_img((Wp, sh_h),
+                                 [(0, "rgba(10,6,2,.46)"), (.55, "rgba(10,6,2,.24)"), (1, "rgba(10,6,2,0)")],
+                                 center=(.42, .5), radius=None)
+            # Soften vertical fade so zero horizontal seam ever appears
+            arr = np.asarray(sc_band).copy()
+            vy = np.sin(np.pi * (np.arange(sh_h, dtype=np.float32) + 0.5) / sh_h) ** 1.2
+            arr[..., 3] = np.clip(arr[..., 3].astype(np.float32) * vy[:, None], 0, 255).astype(np.uint8)
+            scrim.paste(Image.fromarray(arr, "RGBA"), (0, sc_y0))
+        res = dict(Y0=Y0, l1=l1, g2=g2, bb=bb, mask=(mt, mb), scrim=scrim,
                    lh2=lh2, glow=glow, ga=ga, rest=None)
         self._c[S] = res
         return res
@@ -1565,11 +1731,12 @@ class Title(Animatable):
             paste_rgba(im, crop, max(0, x0 - pad), int(round(max(0, y0 - pad) + dy)))
         mt, mb = P["mask"]                         # overflow: hidden on the mask box
         clip = Image.new("RGBA", (Wp, Hp), (0, 0, 0, 0))
-        clip.paste(im.crop((0, mt, Wp, mb)), (0, mt))
-        # filter on the glow wrapper: drop-shadow(0 3 5 .55 black) then drop-shadow(0 0 18 hue)
+        if mb > mt:
+            clip.paste(im.crop((0, mt, Wp, mb)), (0, mt))
+        # Crisp dark contrast shadow under Line 2 + same-hue outer glow
         a = clip.getchannel("A")
         sh = Image.new("L", (Wp, Hp), 0); sh.paste(a, (0, int(3 * S)))
-        sh = gblur(sh, 2.5 * S).point(lambda v: int(v * .55 + .5))
+        sh = gblur(sh, 2.8 * S).point(lambda v: int(min(255, v * .74) + .5))
         dark = Image.new("RGBA", (Wp, Hp), (0, 0, 0, 0)); dark.putalpha(sh)
         stage = Image.alpha_composite(dark, clip)
         gl = gblur(stage.getchannel("A"), 9 * S).point(lambda v, k=P["ga"]: int(min(255, v * k * 1.15) + .5))
@@ -1593,6 +1760,8 @@ class Title(Animatable):
                 if abs(l1y) > 0.05:
                     tmp = Image.new("RGBA", img.size, (0, 0, 0, 0)); paste_rgba(tmp, l1, 0, int(round(l1y * S))); l1 = tmp
                 img = Image.alpha_composite(l1, img)
+            if P["scrim"] is not None:
+                img = Image.alpha_composite(P["scrim"], img)
             if at_rest:
                 P["rest"] = img
         if op < 0.998:
@@ -1606,9 +1775,9 @@ class Overlay:
 
     def __init__(self, S, grain=True):
         W, H = int(round(W0 * S)), int(round(H0 * S))
-        # #vig: linear top darkening over a radial edge vignette
+        # #vig: strong top darkening across the title band (0..36%) over a radial edge vignette
         y = (np.arange(H, dtype=np.float32) + .5) / H
-        la = np.interp(y, [0, .18, .34, 1], [.78, .55, 0, 0])
+        la = np.interp(y, [0, .20, .30, .38, 1], [.82, .62, .22, 0, 0])
         lin = np.zeros((H, W, 4), np.float32)
         lin[..., 0], lin[..., 1], lin[..., 2] = 20, 10, 0
         lin[..., 3] = la[:, None]
@@ -1854,16 +2023,22 @@ class Reel:
         rnd.s = seed
 
     # ---- building
-    def scene(self, plate=None, size=None, ruled=False, name=None):
-        sc = Scene(self, plate, size, ruled, name or f"S{len(self.scenes) + 1}")
+    def scene(self, plate=None, size=None, ruled=False, name=None, seamless=True):
+        sc = Scene(self, plate, size, ruled, name or f"S{len(self.scenes) + 1}", seamless=seamless)
         self.scenes.append(sc)
         return sc
+
+    def canvas(self, plate=None, width=3240, height=2400, ruled=False, name=None, seamless=True):
+        """Single continuous wide/tall studio surface (MagnatesMedia style) for seamless camera panning."""
+        return self.scene(plate=plate, size=(width, height), ruled=ruled, name=name or "Canvas", seamless=seamless)
 
     def traveller(self):
         return self.trav
 
-    def title(self, l1, l2, color, t_in, t_l2, t_out=None, instant=False, size2=None):
-        T = Title(l1, l2, color, size2)
+    def title(self, l1, l2, color, t_in, t_l2, t_out=None, instant=False, size2=None, backdrop=False):
+        T = Title(l1, l2, color, size2, backdrop=backdrop)
+        T._t_in = t_in
+        T._t_out = t_out if t_out is not None else self.dur
         self.titles.append(T)
         tl = self.tl
         tl.set(T, t_in, opacity=1)
@@ -1879,15 +2054,43 @@ class Reel:
         self.voice_path, self.voice_start, self.voice_gain = asset(path), start, gain
 
     def sfx(self, name, t, vol=0.4, dur=None, media_start=0.0):
-        """A sound effect at time t. name: whoosh pop thud click tick paper ding_soft riser (or a file path)."""
+        """A sound effect at time t. name: whoosh pop thud click tick paper ding_soft riser lock room_tone (or path)."""
         self.cues.append(dict(name=name, t=t, vol=vol, dur=dur, ms=media_start))
 
     def music(self, dark=None, calm=None, switch=None, calm_start=0.0, dark_vol=0.12, calm_vol=0.10,
-              procedural=False, mood="default"):
+              procedural=False, mood="default", room_tone=0.0):
         """Music bed: dark track until `switch` (the first fix line), calm track after; ducked under the voice.
-        procedural=True makes a quiet code-made bed (`mood`: default, suspense, lofi_warm, tech_pulse, emotional_piano, uplift)."""
-        self.music_cfg = dict(dark=dark and asset(dark), calm=calm and asset(calm), switch=switch, calm_start=calm_start,
-                              dark_vol=dark_vol, calm_vol=calm_vol, procedural=procedural, mood=mood)
+        procedural=True makes a quiet code-made bed (`mood`: default, suspense, lofi_warm, tech_pulse, emotional_piano, uplift).
+        room_tone: float (e.g. 0.012) or True to add subtle warm room ambience under pauses."""
+        def _mpath(p):
+            if not p:
+                return None
+            try:
+                return asset(p)
+            except FileNotFoundError:
+                for ext in (".wav", ".mp3", ".m4a", ".ogg"):
+                    q = os.path.join(ASSETS, "music", p + ext)
+                    if os.path.exists(q):
+                        return q
+                raise
+        self.music_cfg = dict(dark=_mpath(dark), calm=_mpath(calm), switch=switch, calm_start=calm_start,
+                              dark_vol=dark_vol, calm_vol=calm_vol, procedural=procedural, mood=mood,
+                              room_tone=room_tone)
+
+    def used_assets(self):
+        """Return (plates, props) basenames used across all scenes in this reel."""
+        plates, props = [], []
+        for sc in self.scenes:
+            if sc.plate_path:
+                plates.append(os.path.basename(sc.plate_path))
+            for n in _all_nodes(sc):
+                if isinstance(n, ImageNode) and getattr(n, "path", None):
+                    bn = os.path.basename(n.path)
+                    if n.fit == "cover":
+                        plates.append(bn)
+                    else:
+                        props.append(bn)
+        return list(dict.fromkeys(plates)), list(dict.fromkeys(props))
 
     def run(self, argv=None):
         return run(self, argv)
@@ -1925,21 +2128,151 @@ class Reel:
                 out.append(t)
         return out
 
-    def check(self):
+    def check(self, strict=False):
         ok = True
+        layout_warnings = 0
         print(f"Reel '{self.name}': {self.dur:.2f}s @ {self.fps} fps, {len(self.scenes)} scenes, {len(self.titles)} titles, "
               f"{len(self.cues)} SFX cues")
+        placeholder_tokens = ("এখানে আসল", "Journal / Report Name", "SOURCE · YEAR", "INSERT ", "YOUR TEXT", "PLACEHOLDER", "TODO")
+
+        def _has_placeholder(txt):
+            low = (txt or "").lower()
+            return any(tok.lower() in low for tok in placeholder_tokens)
+
         for T in self.titles:
-            print(f"  title {T.l1!r:28} | {T.l2!r:22} L2 {T.size2}px {'ok' if T.fit_ok else 'TOO LONG'}")
-            ok &= T.fit_ok
+            g1 = font_supports_text(T.font1, T.l1)
+            g2 = font_supports_text(T.font2, T.l2)
+            g_note = "" if (g1 and g2) else " [MISSING GLYPHS]"
+            ph = _has_placeholder(T.l1) or _has_placeholder(T.l2)
+            ph_note = " [PLACEHOLDER TEXT]" if ph else ""
+            print(f"  title {T.l1!r:28} | {T.l2!r:22} L2 {T.size2}px {'ok' if T.fit_ok else 'TOO LONG'}{g_note}{ph_note}")
+            ok &= T.fit_ok and g1 and g2
+            if ph:
+                layout_warnings += 1
+        # Check Cards, Pills, Labels for placeholder text
+        for sc in self.scenes:
+            for nd in _all_nodes(sc):
+                if isinstance(nd, Card):
+                    for fld in (nd.src_t, nd.hl, nd.by):
+                        if _has_placeholder(fld):
+                            print(f"  [PLACEHOLDER WARN] {sc.name}: Card contains placeholder text {fld!r}")
+                            layout_warnings += 1
+                elif isinstance(nd, (Pill, Label)) and _has_placeholder(nd.text):
+                    print(f"  [PLACEHOLDER WARN] {sc.name}: {type(nd).__name__} contains placeholder text {nd.text!r}")
+                    layout_warnings += 1
+
         # longest stretch with no tween start anywhere (a picture change)
-        starts = sorted({tw.t0 for sc in self.scenes for n in [sc, sc.cam] + _all_nodes(sc)
+        starts = sorted({tw.t0 for sc in self.scenes for n in [sc, sc.cam, sc.drift_cam] + _all_nodes(sc)
                          for lst in n.tweens.values() for tw in lst})
         starts = [s for s in starts if 0 <= s <= self.dur] + [self.dur]
         gaps = [(b - a, a) for a, b in zip([0.0] + starts, starts)]
         g, at = max(gaps)
         print(f"  longest time with no new move: {g:.2f}s at {at:.2f}s  ({'ok' if g <= 2.0 else 'TOO LONG: add a move (rule: <= 2 s)'})")
         ok &= g <= 2.0
+
+        # Camera-freeze check: ensure camera never sits completely still for > 2.0s inside an active scene
+        step = 0.2
+        n_steps = int(self.dur / step) + 1
+        for sc in self.scenes:
+            streak, prev_cam, freeze_start = 0.0, None, None
+            for i in range(n_steps):
+                t = round(i * step, 2)
+                if sc.val("opacity", t) <= 0.5:
+                    streak, prev_cam, freeze_start = 0.0, None, None
+                    continue
+                s_c, bx_c, by_c = sc.camera_transform(t)
+                cur_cam = (round(s_c, 5), round(bx_c, 2), round(by_c, 2))
+                if cur_cam == prev_cam:
+                    if streak == 0.0:
+                        freeze_start = max(0.0, t - step)
+                    streak += step
+                    if abs(streak - 2.2) < 0.05:
+                        print(f"  [CAM WARN] {sc.name}: camera frozen from {freeze_start:.1f}s (add breathe() or pan)")
+                        layout_warnings += 1
+                else:
+                    streak, freeze_start = 0.0, None
+                prev_cam = cur_cam
+
+        # Layout overlap & title-zone protection in screen space across beat_ends()
+        def _node_label(nd):
+            if isinstance(nd, ImageNode):
+                return os.path.basename(nd.path)
+            if isinstance(nd, Pill):
+                return f"Pill({nd.text!r})"
+            if isinstance(nd, Card):
+                return f"Card({nd.src_t[:16]!r})"
+            if isinstance(nd, Counter):
+                return f"Counter({nd.tiles})"
+            if isinstance(nd, Label):
+                return f"Label({nd.text!r})"
+            return type(nd).__name__
+
+        def _node_box_screen(nd, t, s_cam, bx_cam, by_cam):
+            v = nd.values(t)
+            scx = abs(v.get("scale", 1.0) * v.get("sx", 1.0))
+            scy = abs(v.get("scale", 1.0) * v.get("sy", 1.0))
+            ox, oy = nd.origin(v)
+            cx = nd.left + ox + v.get("x", 0.0) + v.get("xp", 0.0) * nd.w / 100.0
+            cy = nd.top + oy + v.get("y", 0.0) + v.get("yp", 0.0) * nd.h / 100.0
+            x0, y0 = cx - ox * scx, cy - oy * scy
+            x1, y1 = cx + (nd.w - ox) * scx, cy + (nd.h - oy) * scy
+            return (x0 * s_cam + bx_cam, y0 * s_cam + by_cam, x1 * s_cam + bx_cam, y1 * s_cam + by_cam)
+
+        fg_types = (ImageNode, Group, Card, Counter, Pill, Label)
+
+        def _fg_items(nodes):
+            out = []
+            for n in nodes:
+                if not isinstance(n, fg_types) or n.allow_overlap:
+                    continue
+                if isinstance(n, Group) and n.w >= 900 and n.h >= 1400:
+                    out.extend(_fg_items(n.nodes))
+                else:
+                    out.append(n)
+            return out
+
+        for t in self.beat_ends():
+            title_active = any(getattr(T, "_t_in", 0) <= t <= getattr(T, "_t_out", self.dur)
+                               and T.val("opacity", t) > 0.2 for T in self.titles)
+            for sc in self.scenes:
+                if sc.val("opacity", t) <= 0.5:
+                    continue
+                s_cam, bx_cam, by_cam = sc.camera_transform(t)
+                boxes = []
+                for n in _fg_items(sc.nodes):
+                    if n.val("opacity", t) <= 0.25:
+                        continue
+                    bx = _node_box_screen(n, t, s_cam, bx_cam, by_cam)
+                    if bx[2] <= 0 or bx[0] >= W0 or bx[3] <= 0 or bx[1] >= H0:
+                        continue
+                    if title_active and bx[1] < 540 and bx[2] > 90 and bx[0] < 970:
+                        print(f"  [LAYOUT WARN] {t:.2f}s {sc.name}: {_node_label(n)} enters title zone (screen top={bx[1]:.0f}px < 540px)")
+                        layout_warnings += 1
+                    if not getattr(n, "allow_clip", False):
+                        if isinstance(n, (Pill, Card, Counter, Label)):
+                            if bx[0] < 8 or bx[2] > W0 - 8 or bx[1] < 8 or bx[3] > H0 - 8:
+                                print(f"  [LAYOUT WARN] {t:.2f}s {sc.name}: {_node_label(n)} clipped at screen edge (x={bx[0]:.0f}..{bx[2]:.0f}, y={bx[1]:.0f}..{bx[3]:.0f})")
+                                layout_warnings += 1
+                        elif n.w < W0 * 0.95 and (bx[0] < -16 or bx[2] > W0 + 16 or bx[1] < -16 or bx[3] > H0 + 16):
+                            print(f"  [LAYOUT WARN] {t:.2f}s {sc.name}: {_node_label(n)} clipped at screen edge (x={bx[0]:.0f}..{bx[2]:.0f}, y={bx[1]:.0f}..{bx[3]:.0f})")
+                            layout_warnings += 1
+                    boxes.append((n, _node_label(n), bx))
+                for i in range(len(boxes)):
+                    for j in range(i + 1, len(boxes)):
+                        _, lbl1, a = boxes[i]
+                        _, lbl2, b = boxes[j]
+                        ix = max(0.0, min(a[2], b[2]) - max(a[0], b[0]))
+                        iy = max(0.0, min(a[3], b[3]) - max(a[1], b[1]))
+                        inter = ix * iy
+                        if inter <= 400.0:
+                            continue
+                        area1 = max(1.0, (a[2] - a[0]) * (a[3] - a[1]))
+                        area2 = max(1.0, (b[2] - b[0]) * (b[3] - b[1]))
+                        if inter / min(area1, area2) > 0.18:
+                            print(f"  [LAYOUT WARN] {t:.2f}s {sc.name}: {lbl1} overlaps {lbl2} ({inter / min(area1, area2) * 100:.0f}%)")
+                            layout_warnings += 1
+        if strict and layout_warnings:
+            ok = False
         if self.voice_path:
             print(f"  voice-over: {self.voice_path}")
         return ok
@@ -2127,7 +2460,8 @@ def run(R=None, argv=None):
       python reel.py --preview          540x960 quick render  -> out/<name>_preview.mp4
       python reel.py --snap             a still at the end of every beat + one contact sheet (no video)
       python reel.py --at 1.2 3.4       stills at these times
-      python reel.py --check            title fit + pacing checks only
+      python reel.py --check            title fit + pacing + overlap checks only
+      python reel.py --strict           fail --check if any layout overlap warnings appear
       python reel.py --budget 25        stop before 25 s (cloud time limit) and resume on the next run
     """
     R = R or _R
@@ -2136,6 +2470,8 @@ def run(R=None, argv=None):
     ap.add_argument("--snap", action="store_true")
     ap.add_argument("--at", nargs="*", type=float)
     ap.add_argument("--check", action="store_true")
+    ap.add_argument("--strict", action="store_true", help="fail --check on layout overlap warnings")
+    ap.add_argument("--log-usage", action="store_true", help="record used plates/props to assets/usage_history.json")
     ap.add_argument("--out")
     ap.add_argument("--jobs", type=int, default=None)
     ap.add_argument("--budget", type=float, default=None, help="seconds available in this run (resumable)")
@@ -2151,7 +2487,9 @@ def run(R=None, argv=None):
     here = _reel_dir()
     outdir = os.path.join(here, "out")
     os.makedirs(outdir, exist_ok=True)
-    ok = R.check()
+    ok = R.check(strict=a.strict)
+    if a.log_usage:
+        log_asset_usage(R)
     if a.check:
         sys.exit(0 if ok else 1)
     S = 0.5 if a.preview else 1.0
@@ -2166,6 +2504,8 @@ def run(R=None, argv=None):
     res = render(R, out, S, jobs, a.budget, part, a.crf, preset, a.keep)
     if res is None:
         sys.exit(3)
+    if not a.preview:
+        log_asset_usage(R)
     if not a.no_qc and not a.preview:
         import qc_motion
         qc_motion.main([res], exit_=False)
@@ -2240,9 +2580,9 @@ def draw(node, t, dur=0.5, ease="power2.inOut"):
     _tl().fromTo(node, t, dict(draw=0), dur, ease, draw=1)
 
 
-def title(l1, l2, color, t_in, t_l2, t_out=None, instant=False, size2=None):
+def title(l1, l2, color, t_in, t_l2, t_out=None, instant=False, size2=None, backdrop=False):
     """Line 1 on the phrase, Line 2 rises on the stressed word, out (0.12 s) before the next shot."""
-    return _R.title(l1, l2, color, t_in, t_l2, t_out, instant, size2)
+    return _R.title(l1, l2, color, t_in, t_l2, t_out, instant, size2, backdrop=backdrop)
 
 
 FOCUS = (540, 1240)
@@ -2265,21 +2605,146 @@ def _origin0(scene):
 def look(scene, t, x, y, s, dur=0.0, ease="power3.inOut"):
     """Push in / pull back / reframe onto plate point (x, y) at scale s. dur 0 = cut there."""
     _origin0(scene)
+    scene._cam_pos = (float(x), float(y), float(s))
     _tl().to(scene.cam, t, dur or 0.001, ease, **cam_frame(scene, x, y, s))
 
 
-def drift(scene, t0, t1, x, y, s0=1.0, s1=1.05):
-    """The always-on slow push (1.00 -> 1.05) at one point."""
+def pan_to(scene, t, x, y, s=None, dur=0.85, ease="cubic.inOut"):
+    """MagnatesMedia-style smooth pan to canvas point (x, y) on a continuous background."""
+    cur_s = scene._cam_pos[2] if s is None else float(s)
+    look(scene, t, x, y, cur_s, dur, ease)
+
+
+def pan_right(scene, t, dx=900, s=None, dur=0.85, ease="cubic.inOut"):
+    """Pan right across a continuous canvas by `dx` design px from current camera focus."""
+    cx, cy, cs = scene._cam_pos
+    nx = min(scene.W - W0 / (2.0 * (s or cs)), cx + abs(dx))
+    pan_to(scene, t, nx, cy, s=s, dur=dur, ease=ease)
+
+
+def pan_left(scene, t, dx=900, s=None, dur=0.85, ease="cubic.inOut"):
+    """Pan left across a continuous canvas by `dx` design px from current camera focus."""
+    cx, cy, cs = scene._cam_pos
+    nx = max(W0 / (2.0 * (s or cs)), cx - abs(dx))
+    pan_to(scene, t, nx, cy, s=s, dur=dur, ease=ease)
+
+
+def pan_down(scene, t, dy=520, s=None, dur=0.85, ease="cubic.inOut"):
+    """Pan down across a tall/wide continuous canvas by `dy` design px."""
+    cx, cy, cs = scene._cam_pos
+    ny = min(scene.H - (H0 - FOCUS[1]) / (s or cs), cy + abs(dy))
+    pan_to(scene, t, cx, ny, s=s, dur=dur, ease=ease)
+
+
+def pan_up(scene, t, dy=520, s=None, dur=0.85, ease="cubic.inOut"):
+    """Pan up across a tall/wide continuous canvas by `dy` design px."""
+    cx, cy, cs = scene._cam_pos
+    ny = max(FOCUS[1] / (s or cs), cy - abs(dy))
+    pan_to(scene, t, cx, ny, s=s, dur=dur, ease=ease)
+
+
+def pop_in(node, t, dur=0.38, scale_from=0.35, dy=36, rot_from=0.0, ease="back.out(2.2)"):
+    """Smooth pop-in for props, stats, badges or icons arriving as the camera pans."""
+    _tl().fromTo(node, t, dict(scale=scale_from, y=dy, rot=rot_from, opacity=0.0),
+                 dur, ease, scale=1.0, y=0.0, rot=0.0, opacity=1.0)
+
+
+def slide_in(node, t, dx=0, dy=200, dur=0.48, rot_from=0.0, ease="power3.out"):
+    """Smooth slide-in onto a continuous surface without harsh instant popping."""
+    _tl().fromTo(node, t, dict(x=dx, y=dy, rot=rot_from, opacity=0.0),
+                 dur, ease, x=0.0, y=0.0, rot=0.0, opacity=1.0)
+
+
+def reveal_seq(nodes, t_start, stagger=0.18, mode="pop", **kw):
+    """Reveal a list of objects/icons/stats one-by-one in tight sync with narration."""
+    fn = pop_in if mode == "pop" else slide_in
+    for i, n in enumerate(nodes):
+        fn(n, t_start + i * stagger, **kw)
+
+
+def drift(scene, t0, t1, x, y, s0=1.0, s1=1.05, ease="sine.inOut"):
+    """Slow push (1.00 -> 1.05) on `scene.cam` across [t0, t1] with smooth easing."""
     _origin0(scene)
-    _tl().fromTo(scene.cam, t0, cam_frame(scene, x, y, s0), t1 - t0, "none", immediate=False, **cam_frame(scene, x, y, s1))
+    scene._cam_pos = (float(x), float(y), float(s1))
+    _tl().fromTo(scene.cam, t0, cam_frame(scene, x, y, s0), max(0.01, t1 - t0), ease,
+                 immediate=False, **cam_frame(scene, x, y, s1))
 
 
-def follow(scene, t, pts, s, dur):
-    """Camera travel along points (cause -> effect, process steps), riding with the arrow or prop."""
+def breathe(scene, t0, t1, s0=1.01, s1=1.045, pan_x=16.0, pan_y=-12.0, ease="sine.inOut"):
+    """MagnatesMedia-style continuous subtle camera breathing & drift on `scene.drift_cam`.
+    Never gets overwritten by look()/follow()/frame_shift()/pan_*(), so the camera never freezes mid-scene."""
+    dur = max(0.05, t1 - t0)
+    tl = _tl()
+    tl.fromTo(scene.drift_cam, t0, dict(scale=s0, x=0.0, y=0.0), dur, ease,
+              immediate=False, scale=s1, x=pan_x, y=pan_y)
+
+
+def smooth_push(scene, t, x, y, s=1.24, dur=0.75, ease="cubic.inOut"):
+    """MagnatesMedia-style slow, controlled depth push-in toward (x, y) with smooth cubic easing."""
+    look(scene, t, x, y, s, dur, ease)
+
+
+def pull_out(scene, t, x=540, y=1080, s=1.02, dur=0.85, ease="cubic.inOut"):
+    """Smooth controlled pull-back reveal with cubic/sine easing."""
+    look(scene, t, x, y, s, dur, ease)
+
+
+def frame_shift(scene, t, x, y, s=1.18, dur=0.45, ease="power3.inOut"):
+    """Saqlin Khan-style crisp point-based frame shift on a stressed spoken word."""
+    look(scene, t, x, y, s, dur, ease)
+
+
+def glide_in(scene, t, dx=260, dy=0, s0=1.08, dur=0.50, ease="cubic.inOut"):
+    """Smooth eased camera slide + subtle zoom settle into a scene (non-robotic transition)."""
+    tl = _tl()
+    tl.fromTo(scene, t, dict(x=dx, y=dy, opacity=0.0, mblur=6 if abs(dx) > 40 else 0, vblur=6 if abs(dy) > 40 else 0),
+              dur, ease, x=0, y=0, opacity=1.0, mblur=0, vblur=0)
+    tl.fromTo(scene.drift_cam, t, dict(scale=s0), dur, ease, immediate=False, scale=1.01)
+
+
+def glide_out(scene, t, dx=-260, dy=0, s1=1.06, dur=0.50, ease="cubic.inOut"):
+    """Smooth eased camera slide + subtle push-out exit from a scene."""
+    tl = _tl()
+    tl.to(scene, t, dur, ease, x=dx, y=dy, opacity=0.0, mblur=6 if abs(dx) > 40 else 0, vblur=6 if abs(dy) > 40 else 0)
+    tl.to(scene.drift_cam, t, dur, ease, scale=s1)
+
+
+def zoom_in_cut(scene, t, x=540, y=1080, s_from=1.28, s_to=1.03, dur=0.55, ease="power3.out"):
+    """Smooth eased zoom-settle entrance into a new scene."""
+    _origin0(scene)
+    scene._cam_pos = (float(x), float(y), float(s_to))
+    tl = _tl()
+    tl.fromTo(scene.cam, t, cam_frame(scene, x, y, s_from), dur, ease, immediate=False, **cam_frame(scene, x, y, s_to))
+    tl.fromTo(scene, t, dict(opacity=0.0, blur=4), min(0.24, dur * 0.5), "power2.out", opacity=1.0, blur=0)
+
+
+def zoom_through_out(scene, t, x=540, y=1080, s_to=3.6, dur=0.45, ease="power3.in"):
+    """Smooth depth push-through transition into the next scene."""
+    _origin0(scene)
+    scene._cam_pos = (float(x), float(y), float(s_to))
+    tl = _tl()
+    tl.to(scene.cam, t, dur, ease, **cam_frame(scene, x, y, s_to))
+    tl.to(scene, t + dur * 0.45, dur * 0.55, "power2.in", opacity=0.0, blur=5)
+
+
+def bg_shift(old_bg, new_bg, t, dur=0.45, dx=140, dy=0, zoom=1.06, ease="cubic.inOut"):
+    """Smooth eased background shift inside a scene (never a harsh jump cut)."""
+    tl = _tl()
+    tl.to(old_bg, t, dur, ease, x=-dx * 0.45, y=-dy * 0.45, opacity=0.0, scale=1.02)
+    tl.fromTo(new_bg, t, dict(x=dx, y=dy, scale=zoom, opacity=0.0), dur, ease, x=0, y=0, scale=1.0, opacity=1.0)
+
+
+def follow(scene, t, pts, s, dur, ease="sine.inOut"):
+    """Smooth camera travel along points (cause -> effect, process steps) with eased transitions."""
+    if len(pts) < 2:
+        if pts:
+            look(scene, t, pts[0][0], pts[0][1], s, dur, ease)
+        return
     step = dur / (len(pts) - 1)
-    look(scene, t - 0.001, pts[0][0], pts[0][1], s, 0)
+    look(scene, t, pts[0][0], pts[0][1], s, 0.0)
     for i, p in enumerate(pts[1:]):
-        look(scene, t + i * step, p[0], p[1], s, step, "power2.out" if i == len(pts) - 2 else "none")
+        seg_ease = ease if i < len(pts) - 2 else ("cubic.inOut" if ease == "sine.inOut" else ease)
+        look(scene, t + i * step, p[0], p[1], s, step, seg_ease)
 
 
 def shake(scene, t, px=9, dur=0.25):
@@ -2297,12 +2762,42 @@ def rack(target, t, px, dur=0.35):
     _tl().to(target, t, dur, "power2.inOut", blur=px)
 
 
-def depth(scene, t, dx, dy=0.0, dur=0.8):
+def depth(scene, t, dx, dy=0.0, dur=0.8, ease="sine.inOut"):
     """Multi-plane parallax: every node with a .depth (0.6 far ... 1.3 near) moves dx*depth, dy*depth."""
     for n in _all_nodes(scene):
         k = getattr(n, "depth", None)
         if k:
-            _tl().to(n, t, dur, "power1.inOut", x=f"+={dx * k}", y=f"+={dy * k}")
+            _tl().to(n, t, dur, ease, x=f"+={dx * k}", y=f"+={dy * k}")
+
+
+def parallax_drift(scene, t0, t1, dx=30.0, dy=-16.0, s0=1.01, s1=1.045, ease="sine.inOut"):
+    """Combine continuous MagnatesMedia breathing on drift_cam with subtle multi-plane .depth parallax."""
+    breathe(scene, t0, t1, s0=s0, s1=s1, pan_x=dx * 0.45, pan_y=dy * 0.45, ease=ease)
+    depth(scene, t0, dx, dy, dur=max(0.1, t1 - t0), ease=ease)
+
+
+def pick_bg(count=1, exclude=(), query=None):
+    """Pick least-used, non-repeating background plate(s) from assets/library/plates & assets/backgrounds."""
+    import asset_variety
+    picks = asset_variety.suggest_plates(count=count, exclude=exclude, query=query)
+    return picks[0] if count == 1 and picks else picks
+
+
+def pick_prop(query, count=1, exclude=()):
+    """Pick least-used, non-repeating prop variant(s) matching `query` (e.g. 'phone', 'lock', 'brain')."""
+    import asset_variety
+    picks = asset_variety.suggest_props(query=query, count=count, exclude=exclude)
+    return picks[0] if count == 1 and picks else picks
+
+
+def log_asset_usage(reel=None):
+    """Record plates & props used by `reel` (or current _R) into assets/usage_history.json."""
+    reel = reel or _R
+    if reel is None:
+        return None
+    import asset_variety
+    plates, props = reel.used_assets()
+    return asset_variety.record_reel_usage(reel.name, plates=plates, props=props)
 
 
 def source_card(scene, left, top, src, headline, by, t, rot=-1.5, width=620):
