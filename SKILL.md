@@ -99,7 +99,7 @@ the same working folder; otherwise set the `MM_SKILL` environment variable to th
 4. **ZERO-REUSE Backgrounds & Theme Match (STRICT) + Never ship placeholder text.**
    - **Never reuse any background or template** from an earlier reel or repeat a background within the same reel. Every scene's background MUST be 100% fresh, unique, and **thematically matched to what the narrator is speaking** in that moment (e.g., calm/uplifting plate for the fix/ending, tense/dark plate for the problem).
    - If more backgrounds are needed, **always ask the user** with exact 9:16 image prompts (the user generates unlimited fresh backgrounds). Do not fall back to old library plates without explicit permission.
-   - **User-Supplied SFX & BGM Checklist:** Before rendering, always tell the user exactly where extra SFX and custom BGM tracks are needed for the reel's beats, along with free download sources (Pixabay Sound Effects/Music, Mixkit, YouTube Audio Library, Freesound) and search keywords.
+   - **User-Supplied SFX & BGM Checklist:** Before rendering, always tell the user what kind of extra SFX and 2-part BGM (problem + fix) are needed (without prescribing specific website names). When the user supplies multiple downloaded audio files, automatically select only the best-fitting ones, **trim/cut ONLY the exact needed segment** (discarding the rest), and skip anything that doesn't fit.
    - Never leave placeholder strings (`"এখানে আসল..."`, `"SOURCE · YEAR"`, `"Journal / Report Name"`, `"TODO"`) in any title, card, pill, or label (`--check --strict` blocks them, and also checks **screen-edge clipping**).
 
 **Motion gate:** the final render must PASS `scripts/qc_motion.py` (median picture motion per 2 s ≥ 6.0 with the

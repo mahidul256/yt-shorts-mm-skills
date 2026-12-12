@@ -26,7 +26,7 @@ Read this before building and again before showing the video. Every line happene
 - **Single Continuous Canvas:** prefer `R.canvas(plate, width=3240, height=2400)` + `pan_right/left/up/down/to` instead of cutting between unrelated rooms every 3 seconds.
 - **Zero-Reuse Backgrounds & Narrator Match:** NEVER reuse a background from any previous reel or repeat a plate twice in the same reel. Every scene's background must match the narrator's spoken emotion/topic; if fresh plates are missing, give the user 9:16 prompts and ask them to generate them.
 - **No Unwanted Threshold Lines on Charts:** Show numbers/limits graphically (clean bars + pill/label) rather than drawing a white horizontal line across the chart unless explicitly requested.
-- **Extra SFX & BGM Sourcing:** Always list exact beat timestamps where extra SFX or 2-part BGM (dark/problem + calm/fix) would elevate the reel, and give the user exact search keywords on Pixabay, Mixkit, YouTube Audio Library, or Freesound.
+- **Extra SFX & BGM Trimming:** Tell the user what kind of extra SFX and 2-part BGM (dark/problem + calm/fix) are needed without prescribing specific websites. When the user supplies multiple downloaded files, pick only the best-fitting ones, cut ONLY the exact needed segment, and discard the rest.
 
 ---
 
