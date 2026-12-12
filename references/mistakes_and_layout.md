@@ -22,8 +22,11 @@ Read this before building and again before showing the video. Every line happene
 - **Hide what hasn't started yet.** A draw-on stroke with round caps shows a dot before it draws: keep it at
   nothing until its draw starts (the engine draws nothing at `draw=0`). A hidden Line 2 stays at `l2o=0` as well
   as `l2yp=140` until its entrance (the `title()` helper does both).
-- **QC:** take stills at the end of every beat (`python reel.py --snap`, one contact sheet `out/snaps/_sheet.jpg`) and
-  look for collisions, peeking elements and early dots before showing the video.
+- **QC:** run `python3 reel.py --check --strict` (automatically verifies title width, Bangla glyph coverage, **zero placeholder text**, <2s motion gaps, **zero camera-freeze windows**, **zero resting layer overlaps**, **zero screen-space title-zone collisions**, and **zero screen-edge clipping** even across wide `R.canvas()` pans; pass `allow_overlap=True` / `allow_clip=True` only when intentional). Then take stills at the end of every beat (`python3 reel.py --snap`, one contact sheet `out/snaps/_sheet.jpg`) and look for collisions, peeking elements, unreadable contrast and early dots before showing the video.
+- **Single Continuous Canvas:** prefer `R.canvas(plate, width=3240, height=2400)` + `pan_right/left/up/down/to` instead of cutting between unrelated rooms every 3 seconds.
+- **Zero-Reuse Backgrounds & Narrator Match:** NEVER reuse a background from any previous reel or repeat a plate twice in the same reel. Every scene's background must match the narrator's spoken emotion/topic; if fresh plates are missing, give the user 9:16 prompts and ask them to generate them.
+- **No Unwanted Threshold Lines on Charts:** Show numbers/limits graphically (clean bars + pill/label) rather than drawing a white horizontal line across the chart unless explicitly requested.
+- **Extra SFX & BGM Sourcing:** Always list exact beat timestamps where extra SFX or 2-part BGM (dark/problem + calm/fix) would elevate the reel, and give the user exact search keywords on Pixabay, Mixkit, YouTube Audio Library, or Freesound.
 
 ---
 

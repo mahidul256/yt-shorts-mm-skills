@@ -60,8 +60,11 @@ the same working folder; otherwise set the `MM_SKILL` environment variable to th
 
 | Path | What it is | When to open it |
 |---|---|---|
-| `scripts/mm_engine.py` | The renderer: GSAP-style timeline, scenes, camera helpers, props, counters, cards, titles, notebook overlay, encoders, CLI | Read its top docstring once; the helpers are listed in §5 |
-| `templates/starter/reel.py` | A clean 10 s reel with every helper used once (copied in by `new_reel.py`) | Start of every reel |
+| `scripts/mm_engine.py` | The renderer: GSAP-style timeline, scenes, camera helpers (`breathe`, `smooth_push`, `frame_shift`, `glide_in/out`, `bg_shift`), props, counters, cards, Bangla-safe titles, overlap check, CLI | Read its top docstring once; the helpers are listed in §5 |
+| `scripts/mm_audio.py` | Audio mixer: 18 tactile SFX (`lock`, `room_tone`, etc.), repeat SFX variation, voice-aware SFX ducking, dark → calm music bed, −14 LUFS mastering | Sound & mixing |
+| `scripts/asset_variety.py` | Anti-repetition asset selector & `assets/usage_history.json` logger across `assets/library/` and `assets/{backgrounds,props}` | Before every beat sheet / build |
+| `templates/bangla_starter/reel.py` | Clean 10 s Bangla starter with MagnatesMedia/Saqlin camera flow, `pick_bg`, and zero-overlap checks (copied by `new_reel.py`) | Start of every Bangla reel |
+| `templates/starter/reel.py` | A clean 10 s English starter reel with every helper used once | English reel reference |
 | `examples/chai_v4/reel.py` | The approved 39.5 s V4 chai demo, ported 1:1 (14 sets, 17 titles, 57 SFX) | Before building: copy moves from it |
 | `templates/*_TEMPLATE.md` | Script, beat sheet, image prompts, progress checklist | Workflow steps 1–4 |
 | `references/start_questions.md` | The one message of start questions | `start` |
@@ -84,10 +87,20 @@ the same working folder; otherwise set the `MM_SKILL` environment variable to th
    map). Moving separate layers is what makes it feel physical.
 2. **Something in the picture changes every 2 seconds or less.** A prop lands, a state swaps, a hand acts, a
    fill spreads, a counter rolls, the camera reframes. A slow zoom alone is not a beat.
-3. **The camera is alive and explains.** Every scene's camera drifts (1.00 → 1.05) and makes at least one
-   deliberate move per phrase aimed at what the voice names, on that word (push on "tannin", ride the arrow from
-   cause to effect, pull back on "57% log", shake on "lock"). Shots join by a whip, tilt, zoom-through or an
-   object that carries across, rarely a plain cut, never a crossfade. Plan it as `move → target (on "word")`.
+3. **Single Continuous Canvas & Living Camera (MagnatesMedia + Saqlin Khan style).** Do NOT jump-cut across
+   unrelated rooms/backgrounds between every line! By default, build **one continuous wide/tall studio canvas**
+   (`S = R.canvas(plate, width=3240, height=2400)` — seamless mirror-tiled or bespoke overscan plate) and physically
+   pan/zoom the camera across zones on that same surface (`pan_right`, `pan_left`, `pan_up`, `pan_down`, `pan_to`,
+   `smooth_push`, `pull_out`, `frame_shift` with `cubic.inOut`/`sine.inOut` easing). Only change worlds (`glide_in`,
+   `whip_in`, `zoom_through_out`) when the story genuinely moves to a new physical location (e.g. inside the body).
+   Always keep `breathe(S, 0, END)` or `parallax_drift()` running on `S.drift_cam` so the camera never freezes.
+   As the camera pans to a new zone, pop in its relevant objects, counters (`roll`), and sourced cards (`pop_in`,
+   `slide_in`, `reveal_seq`) one by one.
+4. **ZERO-REUSE Backgrounds & Theme Match (STRICT) + Never ship placeholder text.**
+   - **Never reuse any background or template** from an earlier reel or repeat a background within the same reel. Every scene's background MUST be 100% fresh, unique, and **thematically matched to what the narrator is speaking** in that moment (e.g., calm/uplifting plate for the fix/ending, tense/dark plate for the problem).
+   - If more backgrounds are needed, **always ask the user** with exact 9:16 image prompts (the user generates unlimited fresh backgrounds). Do not fall back to old library plates without explicit permission.
+   - **User-Supplied SFX & BGM Checklist:** Before rendering, always tell the user exactly where extra SFX and custom BGM tracks are needed for the reel's beats, along with free download sources (Pixabay Sound Effects/Music, Mixkit, YouTube Audio Library, Freesound) and search keywords.
+   - Never leave placeholder strings (`"এখানে আসল..."`, `"SOURCE · YEAR"`, `"Journal / Report Name"`, `"TODO"`) in any title, card, pill, or label (`--check --strict` blocks them, and also checks **screen-edge clipping**).
 
 **Motion gate:** the final render must PASS `scripts/qc_motion.py` (median picture motion per 2 s ≥ 6.0 with the
 title zone ignored, ≤ 5% still windows; runs automatically after a full render). 11 of 12 reference reels pass
@@ -137,9 +150,11 @@ Clear the title (0.12 s fade) just before a transition; the next Line 1 comes 0.
    `references/camera_to_explain.md`), SFX, and the rest box (x, y, width) of every object that comes to rest.
    Tick its checklist (≤ 2 s gaps, a framing every ~3 s, 3-action hook, titles fit, no rest boxes crossing, every
    number sourced) and **mark the music switch row** (the first "fix" line). **Show it and wait for an OK.**
-4. **Images: library first.** Look at `assets/library/_preview_props.jpg` / `_preview_plates.jpg` and
-   `CATALOG.md`; use every plate or prop that fits **by name** (`S.prop("padlock_open.png", …)` finds it in the
-   library). Write a prompt per missing plate / prop / state / hand in `IMAGES_NEEDED.md` (rules at its top;
+4. **Images: variety & library first.** Run `python3 scripts/asset_variety.py suggest --plates 6` (and `--prop <concept>`)
+   and look at `assets/library/_preview_props.jpg` / `_preview_plates.jpg`, `CATALOG.md`, plus any custom variants in
+   `assets/backgrounds/` and `assets/props/`; prioritize least-used / non-recent variants so consecutive reels never
+   look repetitive (`S.prop("...", …)` and `R.scene("...")` resolve both folders automatically). Write a prompt per
+   missing plate / prop / state / hand in `IMAGES_NEEDED.md` (rules at its top;
    `examples/chai_v4/IMAGES_NEEDED.md` has 23 that worked). The user makes them in a free tool (Gemini / ChatGPT
    image) on the phone and uploads them with the exact file names into the chat → `<reel>/assets/images_in/`.
    If they can't make images, build from the library and code-drawn things only. Never spend credits. Then:
@@ -156,10 +171,11 @@ Clear the title (0.12 s fade) just before a transition; the next Line 1 comes 0.
    titles and notebook overlay (automatic). Reread `references/mistakes_and_layout.md` first.
    Sound in the same file: `R.voice(...)`, one `R.sfx(...)` per physical event, `R.music(...)` with the switch.
 6. **Check without a full render:**
-   - `python3 reel.py --check` → every title fits, longest gap without a new move ≤ 2 s.
+   - `python3 reel.py --check --strict` → every title fits & has valid glyphs, longest gap without a new move ≤ 2 s,
+     and **zero resting layer overlaps or title-zone collisions**.
    - `python3 reel.py --snap` → a still at the end of every beat + one contact sheet `out/snaps/_sheet.jpg`.
      **Look at it** (and the single stills when in doubt) for overlaps, peeking props, early dots, black plate
-     edges, unreadable titles. Go through `references/mistakes_and_layout.md` item by item. Fix, snap again
+     edges, unreadable Bangla titles. Go through `references/mistakes_and_layout.md` item by item. Fix, snap again
      (`--at 12.4 13.1` for single moments: seconds, not minutes).
 7. **Show the user:** send `_sheet.jpg` (and, if they want to see motion, `python3 reel.py --preview` → a 540x960
    MP4). Take notes as "at 0:12, …", fix them in code, re-snap. **Render full size only when they say so.**
@@ -176,7 +192,8 @@ sound (big file; plays in VLC / most Android players, not iOS Photos: tell the u
 
 ```python
 R = Reel(39.5); tl = R.tl            # seconds; tl = the GSAP-style timeline
-S = R.scene("mustard_paper.jpg", ruled=True)            # a set (plate from the library or assets/img); S.cam = its camera
+S = R.canvas("walnut_desk_top.jpg", width=3240, height=2400)  # Single continuous wide/tall studio canvas for panning
+# Or: S = R.scene("mustard_paper.jpg", ruled=True)           # standard 1080x1920 set; S.cam = its camera
 p = S.prop("thali_top.png", left, top, width, contact=True, shadow="pw"|"soft"|None)
 S.bg(path) · S.image(path, l, t, w, clip=0, clip_at=(.42,.40)) · S.group(l, t, w, h, shadow="pw") (children inside)
 S.stroke("M 285 1060 C 300 800, 560 640, 696 786", width=18, color="#E3243B", draw=0, filters=[("shadow",0,4,4,"#000",.35)])
@@ -188,11 +205,16 @@ S.pie(cx, cy, r, color) (time wedge: sweep 0→1) · S.line(x1, y1, x2, y2, w, c
 tl.to(p, t, dur, "power3.out", x=0, rot=0) · tl.fromTo(p, t, dict(y=900), dur, ease, y=0) · tl.set(p, t, opacity=1)
 tl.keyframes(p, t, [dict(x=…, y=…, dur=.3, ease="power2.in"), …]) · yoyo=True, repeat=1 · x="+=40"
 show(S, t0, t1) · whip_in/whip_out(S, t) · tilt_in(S, t, -1920)/tilt_out(S, t, 1920) · drop(p, t, rot)
-draw(stroke, t, dur) · title("L1", "L2", "gold", t_in, t_l2, t_out, size2=None)
+draw(stroke, t, dur) · title("L1", "L2", "gold", t_in, t_l2, t_out, size2=None, backdrop=False)
+pop_in(node, t) · slide_in(node, t) · reveal_seq(nodes, t_start, stagger=0.18)
+pan_to(S, t, x, y, s, dur) · pan_right/pan_left(S, t, dx) · pan_down/pan_up(S, t, dy)
+use_bangla_fonts("Goutomi-Unicode.ttf", "Kalpana-Unicode.ttf") · pick_bg(n) · pick_prop("phone")
+breathe(S, t0, t1) · parallax_drift(S, t0, t1) · smooth_push(S, t, x, y, s, dur) · pull_out(S, t, x, y, s, dur)
+frame_shift(S, t, x, y, s, dur) · glide_in/glide_out(S, t) · zoom_in_cut/zoom_through_out(S, t) · bg_shift(old, new, t)
 drift(S, t0, t1, x, y) · look(S, t, x, y, s, dur, ease) · follow(S, t, [(x,y),…], s, dur) · shake(S, t, px, dur)
 rack(node_or_scene, t, px) · depth(S, t, dx, dy, dur) (node.depth = 0.6–1.3) · particles(S, t0, t1, n)
-R.voice("assets/audio/voiceover.wav") · R.sfx("whoosh", t, vol, dur) · R.music(procedural=True, switch=29.0)
-R.run()      # CLI: --check --snap --at T.. --preview --budget S --out FILE --hq --jobs N
+R.voice("assets/audio/voiceover.wav") · R.sfx("whoosh", t, vol, dur) · R.music(procedural=True, switch=29.0, room_tone=0.012)
+R.run()      # CLI: --check --strict --snap --at T.. --preview --budget S --out FILE --hq --jobs N --log-usage
 ```
 Eases: `none`, `power1-4.in/out/inOut`, `sine`, `expo`, `circ`, `back.out(3)`, `elastic`, `bounce`. Randomness:
 `rnd()` (seeded). Props: `x y rot scale sx sy xp yp opacity blur gray bright`. Scene: `opacity x y blur mblur
@@ -218,9 +240,10 @@ vblur`; camera `S.cam`: `scale x y ox oy`. Coordinates are always the 1080x1920 
 - Speed: about 0.06–0.3 s per frame per CPU (a 40 s reel = 1200 frames: 1–6 min). Short command limits → `--budget`.
 - Text in titles is Latin script (Anton) by default; Bangla titles use the bundled `NotoSansBengali` fonts in `assets/fonts/`.
 
-## 8. Bangla & Termux Environment Rules
+## 8. Bangla, Contrast & Asset Variety Rules
 
 - **Termux / Linux dependencies:** When cloning this skill to a new Termux/AntiGem environment, ensure `python`, `python-pillow`, `python-numpy`, and `ffmpeg` are installed (`pkg install python python-pillow python-numpy ffmpeg`) for 1080x1920 H.264/AAC rendering and `raqm` complex-script shaping.
-- **Bangla title shaping:** Bangla titles require `NotoSansBengali-Bold.ttf` / `NotoSansBengali-Regular.ttf` (in `assets/fonts/`). `scripts/mm_engine.py` (`draw_text_ls`) is patched to draw non-ASCII strings in one call so Pillow's `raqm` shapes Bangla conjuncts properly.
-- **Audio sync:** Always listen to uploaded voiceovers directly (when audio input is supported) and map every spoken phrase to `scripts/align_voice.py` pause timestamps instead of assuming 1:1 line counts.
+- **Bangla title shaping & contrast:** Use `use_bangla_fonts(...)` (`NotoSansBengali-Bold.ttf` / `NotoSansBengali-Regular.ttf`, or `Goutomi-Unicode.ttf` / `Kalpana-Unicode.ttf` for pure-Bangla text). `mm_engine.py` shapes non-ASCII strings in one call via `raqm`, auto-expands Line 2 mask bounds so Bangla matras (`ি`, `ী`, `ু`, `ূ`, `ঁ`) never clip, falls back to `Anton`/`NotoSansBengali` on ASCII numbers in `Counter`/`Card`, and strengthens contrast under-shadows (pass `backdrop=True` in `title(...)` on ultra-bright backgrounds).
+- **Audio sync & balance:** Always listen to uploaded voiceovers directly and map every spoken phrase to `scripts/align_voice.py` pause timestamps. `mm_audio.py` supports 18 SFX (`lock`, `room_tone`, etc.) + custom `assets/sfx/` files, applies voice-aware SFX ducking so voiceover always stays crystal clear, and varies repeated SFX naturally.
 - **1-hour clock scenes:** Use `brass_clock_no_hands.png` inside a `group(x, y, 760, 760*944/903, scale=...)` with `CSVG=(0, 0, 760, 799, 0, 0, 760, 799)` and real `line()` hands (`hourH` 30->60, `minH` 0->360) instead of a pie wedge.
+- **Usage tracking:** Full renders automatically record used backgrounds & props into `assets/usage_history.json` (or run `python3 scripts/asset_variety.py log <reel_dir>`).
